@@ -1,0 +1,355 @@
+import os
+import json
+import shutil
+from typing import List, Optional
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from app.database import get_db, UPLOADS_DIR
+from app.schemas import (
+    DocumentOut, DocumentDetail, DocumentChunkOut, NoteCreate,
+    SummaryResponse, FlashcardResponse, QuizResponse
+)
+from app.services.document_processor import DocumentProcessor
+from app.services.embeddings import EmbeddingService
+from app.services.ai import AIService
+
+router = APIRouter(prefix="/documents", tags=["documents"])
+
+
+@router.post("/upload", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None),
+    category: Optional[str] = Form("General"),
+    tags: Optional[str] = Form("")
+):
+    """Uploads and processes a document (PDF, TXT, MD)."""
+    filename = file.filename or "uploaded_file"
+    ext = os.path.splitext(filename)[1].lower()
+
+    if ext not in DocumentProcessor.ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file type '{ext}'. Allowed types: {', '.join(DocumentProcessor.ALLOWED_EXTENSIONS)}"
+        )
+
+    file_bytes = await file.read()
+    if len(file_bytes) > DocumentProcessor.MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File size exceeds maximum allowed size (25MB)."
+        )
+
+    doc_title = title.strip() if title and title.strip() else os.path.splitext(filename)[0]
+
+    # Extract text based on file type
+    try:
+        if ext == ".pdf":
+            pages_content = DocumentProcessor.extract_from_pdf(file_bytes)
+            file_type = "pdf"
+        else:
+            text_str = file_bytes.decode("utf-8", errors="replace")
+            pages_content = DocumentProcessor.extract_from_text(text_str)
+            file_type = "txt" if ext == ".txt" else "md"
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    # Combine text for stats and duplicate detection
+    full_text = "\n\n".join([p["text"] for p in pages_content])
+    content_hash = DocumentProcessor.compute_hash(full_text)
+    char_count = len(full_text)
+    word_count = len(full_text.split())
+
+    # Chunking
+    chunks_data = DocumentProcessor.chunk_document(pages_content)
+    if not chunks_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not generate any text chunks from document."
+        )
+
+    # Save original file to disk
+    safe_filename = f"{content_hash[:10]}_{filename}"
+    saved_path = os.path.join(UPLOADS_DIR, safe_filename)
+    try:
+        with open(saved_path, "wb") as f:
+            f.write(file_bytes)
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to store file: {str(e)}")
+
+    # Store in database
+    with get_db() as conn:
+        cursor = conn.cursor()
+
+        # Check for duplicate
+        cursor.execute("SELECT id, title FROM documents WHERE content_hash = ?", (content_hash,))
+        existing = cursor.fetchone()
+        if existing:
+            # We allow it, but we can append (Copy) to title if desired or inform user
+            pass
+
+        cursor.execute(
+            """
+            INSERT INTO documents (title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (doc_title, filename, file_type, category or "General", tags or "", saved_path, char_count, word_count, content_hash)
+        )
+        doc_id = cursor.lastrowid
+
+        # Insert chunks with embeddings
+        for chunk in chunks_data:
+            vec = EmbeddingService.get_local_embedding(chunk["content"])
+            vec_json = json.dumps(vec)
+            cursor.execute(
+                """
+                INSERT INTO document_chunks (document_id, chunk_index, page_number, content, char_count, embedding)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
+            )
+
+        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        doc_row = cursor.fetchone()
+
+        return DocumentOut(
+            id=doc_row["id"],
+            title=doc_row["title"],
+            filename=doc_row["filename"],
+            file_type=doc_row["file_type"],
+            category=doc_row["category"],
+            tags=doc_row["tags"],
+            char_count=doc_row["char_count"],
+            word_count=doc_row["word_count"],
+            chunk_count=len(chunks_data),
+            created_at=str(doc_row["created_at"])
+        )
+
+
+@router.post("/notes", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+async def create_note(note: NoteCreate):
+    """Creates and processes a manually entered study note."""
+    cleaned_content = DocumentProcessor.clean_text(note.content)
+    if not cleaned_content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Note content cannot be empty.")
+
+    pages_content = [{"page_number": 1, "text": cleaned_content}]
+    content_hash = DocumentProcessor.compute_hash(cleaned_content)
+    char_count = len(cleaned_content)
+    word_count = len(cleaned_content.split())
+
+    chunks_data = DocumentProcessor.chunk_document(pages_content)
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO documents (title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (note.title.strip(), "manual_note.txt", "note", note.category or "General", note.tags or "", "", char_count, word_count, content_hash)
+        )
+        doc_id = cursor.lastrowid
+
+        for chunk in chunks_data:
+            vec = EmbeddingService.get_local_embedding(chunk["content"])
+            vec_json = json.dumps(vec)
+            cursor.execute(
+                """
+                INSERT INTO document_chunks (document_id, chunk_index, page_number, content, char_count, embedding)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
+            )
+
+        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        doc_row = cursor.fetchone()
+
+        return DocumentOut(
+            id=doc_row["id"],
+            title=doc_row["title"],
+            filename=doc_row["filename"],
+            file_type=doc_row["file_type"],
+            category=doc_row["category"],
+            tags=doc_row["tags"],
+            char_count=doc_row["char_count"],
+            word_count=doc_row["word_count"],
+            chunk_count=len(chunks_data),
+            created_at=str(doc_row["created_at"])
+        )
+
+
+@router.get("", response_model=List[DocumentOut])
+async def list_documents(category: Optional[str] = None):
+    """Lists all stored documents with their chunk counts."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        sql = """
+            SELECT d.*, COUNT(c.id) AS chunk_count 
+            FROM documents d
+            LEFT JOIN document_chunks c ON d.id = c.document_id
+        """
+        params = []
+        if category and category != "All":
+            sql += " WHERE d.category = ?"
+            params.append(category)
+
+        sql += " GROUP BY d.id ORDER BY d.id DESC"
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+
+        results = []
+        for r in rows:
+            results.append(DocumentOut(
+                id=r["id"],
+                title=r["title"],
+                filename=r["filename"],
+                file_type=r["file_type"],
+                category=r["category"],
+                tags=r["tags"],
+                char_count=r["char_count"],
+                word_count=r["word_count"],
+                chunk_count=r["chunk_count"],
+                created_at=str(r["created_at"])
+            ))
+        return results
+
+
+@router.get("/{document_id}", response_model=DocumentDetail)
+async def get_document(document_id: int):
+    """Retrieves document details and all associated chunks."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM documents WHERE id = ?", (document_id,))
+        doc_row = cursor.fetchone()
+        if not doc_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+        cursor.execute(
+            "SELECT id, document_id, chunk_index, page_number, content, char_count, created_at FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC",
+            (document_id,)
+        )
+        chunk_rows = cursor.fetchall()
+
+        chunks = [
+            DocumentChunkOut(
+                id=cr["id"],
+                document_id=cr["document_id"],
+                chunk_index=cr["chunk_index"],
+                page_number=cr["page_number"],
+                content=cr["content"],
+                char_count=cr["char_count"],
+                created_at=str(cr["created_at"])
+            )
+            for cr in chunk_rows
+        ]
+
+        return DocumentDetail(
+            id=doc_row["id"],
+            title=doc_row["title"],
+            filename=doc_row["filename"],
+            file_type=doc_row["file_type"],
+            category=doc_row["category"],
+            tags=doc_row["tags"],
+            char_count=doc_row["char_count"],
+            word_count=doc_row["word_count"],
+            chunk_count=len(chunks),
+            created_at=str(doc_row["created_at"]),
+            chunks=chunks
+        )
+
+
+@router.delete("/{document_id}", status_code=status.HTTP_200_OK)
+async def delete_document(document_id: int):
+    """Deletes a document, its chunks, and its saved file."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT file_path FROM documents WHERE id = ?", (document_id,))
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+        file_path = row["file_path"]
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+
+        cursor.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+        return {"message": "Document deleted successfully", "document_id": document_id}
+
+
+@router.post("/{document_id}/summarize", response_model=SummaryResponse)
+async def summarize_document(document_id: int):
+    """Generates an executive summary and key points for a document."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT title FROM documents WHERE id = ?", (document_id,))
+        doc = cursor.fetchone()
+        if not doc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+        cursor.execute(
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC LIMIT 10",
+            (document_id,)
+        )
+        chunks = cursor.fetchall()
+        chunks_data = [dict(c) for c in chunks]
+
+        summary_data = AIService.generate_summary(doc["title"], chunks_data)
+        return SummaryResponse(
+            document_id=document_id,
+            title=doc["title"],
+            summary=summary_data["summary"],
+            key_points=summary_data["key_points"]
+        )
+
+
+@router.post("/{document_id}/flashcards", response_model=FlashcardResponse)
+async def flashcards_document(document_id: int):
+    """Generates study flashcards from a document."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT title FROM documents WHERE id = ?", (document_id,))
+        doc = cursor.fetchone()
+        if not doc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+        cursor.execute(
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC LIMIT 15",
+            (document_id,)
+        )
+        chunks = cursor.fetchall()
+        chunks_data = [dict(c) for c in chunks]
+
+        cards = AIService.generate_flashcards(doc["title"], chunks_data)
+        return FlashcardResponse(
+            document_id=document_id,
+            title=doc["title"],
+            flashcards=cards
+        )
+
+
+@router.post("/{document_id}/quiz", response_model=QuizResponse)
+async def quiz_document(document_id: int):
+    """Generates practice quiz questions from a document."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT title FROM documents WHERE id = ?", (document_id,))
+        doc = cursor.fetchone()
+        if not doc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+        cursor.execute(
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC LIMIT 10",
+            (document_id,)
+        )
+        chunks = cursor.fetchall()
+        chunks_data = [dict(c) for c in chunks]
+
+        quiz = AIService.generate_quiz(doc["title"], chunks_data)
+        return QuizResponse(
+            document_id=document_id,
+            title=doc["title"],
+            quiz=quiz
+        )

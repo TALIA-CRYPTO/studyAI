@@ -1,0 +1,706 @@
+/* ==========================================================================
+   StudyAI — Frontend Application Logic
+   ========================================================================== */
+
+const API = '/api';
+
+// ─── State ───────────────────────────────────────────────────────────────────
+let currentTab = 'dashboard';
+let chatMessages = [];
+
+// ─── Utility Helpers ─────────────────────────────────────────────────────────
+
+function $(sel) { return document.querySelector(sel); }
+function $$(sel) { return document.querySelectorAll(sel); }
+
+function showToast(msg, type = 'success') {
+  const container = $('#toastContainer');
+  const t = document.createElement('div');
+  t.className = `toast toast-${type}`;
+  t.textContent = msg;
+  container.appendChild(t);
+  setTimeout(() => { t.remove(); }, 3500);
+}
+
+function openModal(id) { document.getElementById(id).classList.add('active'); }
+function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+
+async function apiFetch(path, opts = {}) {
+  try {
+    const res = await fetch(API + path, opts);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Request failed');
+    }
+    return await res.json();
+  } catch (e) {
+    showToast(e.message, 'error');
+    throw e;
+  }
+}
+
+function truncate(str, len = 120) {
+  if (!str) return '';
+  return str.length > len ? str.slice(0, len) + '...' : str;
+}
+
+function filetypeBadge(ft) {
+  const cls = ft === 'pdf' ? 'badge-pdf' : ft === 'note' ? 'badge-note' : 'badge-txt';
+  return `<span class="badge-filetype ${cls}">${ft.toUpperCase()}</span>`;
+}
+
+// Simple markdown-to-HTML (handles headings, bold, italic, lists, blockquotes, hr, code)
+function renderMarkdown(text) {
+  if (!text) return '';
+  let html = text
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    // headings
+    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
+    .replace(/^## (.+)$/gm, '<h3>$1</h3>')
+    // hr
+    .replace(/^---$/gm, '<hr/>')
+    // blockquote
+    .replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
+    // bold + italic combos
+    .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g, '<em>$1</em>')
+    // inline code
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    // unordered list items
+    .replace(/^\* (.+)$/gm, '<li>$1</li>')
+    .replace(/^- (.+)$/gm, '<li>$1</li>')
+    // wrap consecutive <li> in <ul>
+    .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul>$1</ul>')
+    // newlines to br (but not inside block elements)
+    .replace(/\n/g, '<br/>');
+  return html;
+}
+
+// ─── Tab Navigation ──────────────────────────────────────────────────────────
+
+function switchTab(tab) {
+  currentTab = tab;
+  $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.tab === tab));
+  $$('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `pane-${tab}`));
+
+  if (tab === 'dashboard') loadDashboard();
+  if (tab === 'library') loadLibrary();
+  if (tab === 'search') populateCategorySelects();
+  if (tab === 'chat') loadChatHistory();
+  if (tab === 'flashcards') populateFlashcardDocSelect();
+}
+
+$$('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+// ─── Dashboard ───────────────────────────────────────────────────────────────
+
+async function loadDashboard() {
+  try {
+    const stats = await apiFetch('/stats');
+
+    $('#statTotalDocs').textContent = stats.total_documents;
+    $('#statTotalNotes').textContent = stats.total_notes;
+    $('#statTotalChunks').textContent = stats.total_chunks;
+    $('#statTotalQuestions').textContent = stats.total_questions;
+
+    // Recent Documents table
+    const tbody = $('#recentDocsTableBody');
+    if (stats.recent_documents.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" class="text-center muted">No documents yet. Upload your first study material!</td></tr>';
+    } else {
+      tbody.innerHTML = stats.recent_documents.map(d => `
+        <tr>
+          <td>
+            <div class="doc-name-cell">
+              ${filetypeBadge(d.file_type)}
+              ${truncate(d.title, 40)}
+            </div>
+          </td>
+          <td><span class="category-pill">${d.category}</span></td>
+          <td>${d.chunk_count || 0}</td>
+          <td><button class="btn btn-sm btn-ghost" onclick="inspectDocument(${d.id})">Inspect</button></td>
+        </tr>
+      `).join('');
+    }
+
+    // Recent Questions
+    const qList = $('#recentQuestionsList');
+    if (stats.recent_questions.length === 0) {
+      qList.innerHTML = '<div class="empty-state">No questions asked yet. Ask your first question!</div>';
+    } else {
+      qList.innerHTML = stats.recent_questions.map(q => `
+        <div class="question-item" onclick="switchTab('chat')">
+          <div class="q-title">"${truncate(q.question, 60)}"</div>
+          <div class="q-snippet">${truncate(q.answer, 100)}</div>
+          <div class="q-meta">
+            <span>${q.created_at}</span>
+            <span class="q-sources-count">${q.sources.length} source(s)</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // Populate category selects across app
+    populateCategorySelects(stats.categories);
+  } catch (e) {
+    console.error('Dashboard load error:', e);
+  }
+}
+
+function populateCategorySelects(cats) {
+  const selects = ['#libraryCategoryFilter', '#searchCategorySelect'];
+  selects.forEach(sel => {
+    const el = $(sel);
+    if (!el) return;
+    const current = el.value;
+    // Only repopulate if we have categories
+    if (cats && cats.length > 0) {
+      el.innerHTML = '<option value="All">All Categories</option>' +
+        cats.map(c => `<option value="${c}">${c}</option>`).join('');
+      el.value = current || 'All';
+    }
+  });
+}
+
+// ─── Document Library ────────────────────────────────────────────────────────
+
+async function loadLibrary() {
+  const cat = $('#libraryCategoryFilter')?.value || 'All';
+  const params = cat && cat !== 'All' ? `?category=${encodeURIComponent(cat)}` : '';
+
+  try {
+    const docs = await apiFetch(`/documents${params}`);
+    const grid = $('#libraryCardsGrid');
+
+    if (docs.length === 0) {
+      grid.innerHTML = '<div class="empty-state">No documents found. Upload a PDF, text file, or create a study note to get started.</div>';
+      return;
+    }
+
+    grid.innerHTML = docs.map(d => {
+      const tags = d.tags ? d.tags.split(',').map(t => t.trim()).filter(Boolean) : [];
+      return `
+        <div class="doc-card">
+          <div class="doc-card-top">
+            <div class="doc-card-title">${d.title}</div>
+            ${filetypeBadge(d.file_type)}
+          </div>
+          <span class="category-pill">${d.category}</span>
+          <div class="doc-tags">
+            ${tags.map(t => `<span class="tag-chip">${t}</span>`).join('')}
+          </div>
+          <div class="doc-card-stats">
+            <span>Chunks: <b>${d.chunk_count || 0}</b></span>
+            <span>Words: <b>${d.word_count.toLocaleString()}</b></span>
+            <span>Chars: <b>${d.char_count.toLocaleString()}</b></span>
+          </div>
+          <div class="doc-card-actions">
+            <button class="btn btn-sm btn-primary" onclick="inspectDocument(${d.id})">Inspect Chunks</button>
+            <button class="btn btn-sm btn-secondary" onclick="summarizeDocument(${d.id})">Summarize</button>
+            <button class="btn btn-sm btn-ghost" onclick="deleteDocument(${d.id})" style="color:var(--accent-rose);">Delete</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (e) {
+    console.error('Library load error:', e);
+  }
+}
+
+$('#libraryCategoryFilter')?.addEventListener('change', loadLibrary);
+
+// ─── Document Inspection ─────────────────────────────────────────────────────
+
+async function inspectDocument(docId) {
+  try {
+    const doc = await apiFetch(`/documents/${docId}`);
+    $('#chunksModalTitle').textContent = doc.title;
+    $('#chunksModalSubtitle').textContent = `${doc.chunk_count || doc.chunks.length} chunks · ${doc.word_count.toLocaleString()} words · ${doc.file_type.toUpperCase()}`;
+
+    const container = $('#chunksListContainer');
+    container.innerHTML = doc.chunks.map(c => `
+      <div class="chunk-item">
+        <div class="chunk-item-header">
+          <span>Chunk #${c.chunk_index} · Page ${c.page_number}</span>
+          <span>${c.char_count} chars</span>
+        </div>
+        <div class="chunk-item-content">${c.content}</div>
+      </div>
+    `).join('');
+
+    openModal('chunksModal');
+  } catch (e) {
+    console.error('Inspect error:', e);
+  }
+}
+
+async function summarizeDocument(docId) {
+  try {
+    showToast('Generating summary...', 'success');
+    const data = await apiFetch(`/documents/${docId}/summarize`, { method: 'POST' });
+    $('#summaryModalTitle').textContent = `Summary: ${data.title}`;
+    $('#summaryModalBody').innerHTML = `
+      <div class="summary-overview">${data.summary}</div>
+      <h4 style="color:var(--primary);margin-bottom:0.75rem;font-family:var(--font-heading);">Key Takeaways</h4>
+      <ul class="summary-takeaways">
+        ${data.key_points.map(p => `<li>${p}</li>`).join('')}
+      </ul>
+    `;
+    openModal('summaryModal');
+  } catch (e) {
+    console.error('Summarize error:', e);
+  }
+}
+
+async function deleteDocument(docId) {
+  if (!confirm('Are you sure you want to delete this document and all its chunks? This cannot be undone.')) return;
+  try {
+    await apiFetch(`/documents/${docId}`, { method: 'DELETE' });
+    showToast('Document deleted successfully');
+    loadLibrary();
+    loadDashboard();
+  } catch (e) {
+    console.error('Delete error:', e);
+  }
+}
+
+// ─── Upload Document ─────────────────────────────────────────────────────────
+
+let selectedFile = null;
+
+$('#openUploadBtn')?.addEventListener('click', () => openModal('uploadModal'));
+$('#heroUploadBtn')?.addEventListener('click', () => openModal('uploadModal'));
+$('#closeUploadModalBtn')?.addEventListener('click', () => closeModal('uploadModal'));
+$('#cancelUploadBtn')?.addEventListener('click', () => closeModal('uploadModal'));
+
+const dropZone = $('#fileDropZone');
+const fileInput = $('#fileInput');
+
+dropZone?.addEventListener('click', () => fileInput.click());
+dropZone?.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone?.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+dropZone?.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('dragover');
+  if (e.dataTransfer.files.length > 0) {
+    selectedFile = e.dataTransfer.files[0];
+    showSelectedFile();
+  }
+});
+fileInput?.addEventListener('change', () => {
+  if (fileInput.files.length > 0) {
+    selectedFile = fileInput.files[0];
+    showSelectedFile();
+  }
+});
+
+function showSelectedFile() {
+  const badge = $('#selectedFileBadge');
+  badge.style.display = 'inline-block';
+  badge.textContent = `✓ ${selectedFile.name} (${(selectedFile.size / 1024).toFixed(1)} KB)`;
+}
+
+$('#uploadForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!selectedFile) {
+    showToast('Please select a file first.', 'error');
+    return;
+  }
+  const formData = new FormData();
+  formData.append('file', selectedFile);
+  formData.append('title', $('#uploadTitle').value || '');
+  formData.append('category', $('#uploadCategory').value || 'General');
+  formData.append('tags', $('#uploadTags').value || '');
+
+  const btn = $('#submitUploadBtn');
+  btn.querySelector('.btn-text').textContent = 'Processing...';
+  btn.disabled = true;
+
+  try {
+    const doc = await apiFetch('/documents/upload', { method: 'POST', body: formData });
+    showToast(`✓ "${doc.title}" processed: ${doc.chunk_count} chunks indexed!`);
+    closeModal('uploadModal');
+    selectedFile = null;
+    $('#selectedFileBadge').style.display = 'none';
+    $('#uploadForm').reset();
+    loadDashboard();
+  } catch (err) {
+    // toast already shown
+  } finally {
+    btn.querySelector('.btn-text').textContent = 'Process & Ingest';
+    btn.disabled = false;
+  }
+});
+
+// ─── Add Note ────────────────────────────────────────────────────────────────
+
+$('#openAddNoteBtn')?.addEventListener('click', () => openModal('addNoteModal'));
+$('#closeAddNoteModalBtn')?.addEventListener('click', () => closeModal('addNoteModal'));
+$('#cancelAddNoteBtn')?.addEventListener('click', () => closeModal('addNoteModal'));
+
+$('#addNoteForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const title = $('#noteTitle').value.trim();
+  const content = $('#noteContent').value.trim();
+  if (!title || !content) {
+    showToast('Title and content are required.', 'error');
+    return;
+  }
+
+  try {
+    const doc = await apiFetch('/documents/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title,
+        content,
+        category: $('#noteCategory').value || 'General',
+        tags: $('#noteTags').value || ''
+      })
+    });
+    showToast(`✓ Note "${doc.title}" saved with ${doc.chunk_count} chunks!`);
+    closeModal('addNoteModal');
+    $('#addNoteForm').reset();
+    loadDashboard();
+  } catch (err) {
+    // toast already shown
+  }
+});
+
+// ─── Search ──────────────────────────────────────────────────────────────────
+
+async function executeSearch(query) {
+  if (!query || !query.trim()) return;
+  const mode = document.querySelector('input[name="searchMode"]:checked')?.value || 'hybrid';
+  const cat = $('#searchCategorySelect')?.value || 'All';
+  const catParam = cat && cat !== 'All' ? `&category=${encodeURIComponent(cat)}` : '';
+
+  try {
+    const data = await apiFetch(`/search?q=${encodeURIComponent(query.trim())}&mode=${mode}&top_k=8${catParam}`);
+    
+    $('#searchResultsCount').textContent = `Found ${data.total_results} result(s) for "${data.query}"`;
+    const list = $('#searchResultsList');
+
+    if (data.results.length === 0) {
+      list.innerHTML = '<div class="empty-state">No results found. Try different keywords or a broader search.</div>';
+      return;
+    }
+
+    list.innerHTML = data.results.map(r => {
+      const scoreClass = r.score >= 0.5 ? 'score-high' : 'score-med';
+      return `
+        <div class="result-card">
+          <div class="result-header">
+            <div class="result-title-group">
+              <span class="result-title">${r.document_title}</span>
+              <span class="score-badge ${scoreClass}">${(r.score * 100).toFixed(0)}% match</span>
+            </div>
+            <span class="category-pill">${r.category}</span>
+          </div>
+          <div class="result-snippet">${r.snippet}</div>
+          <div class="result-footer">
+            <span>Page ${r.page_number} · Chunk #${r.chunk_index}</span>
+            <span>Lexical: ${(r.lexical_score * 100).toFixed(0)}% · Semantic: ${(r.semantic_score * 100).toFixed(0)}%</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (e) {
+    console.error('Search error:', e);
+  }
+}
+
+$('#executeSearchBtn')?.addEventListener('click', () => executeSearch($('#searchPaneInput').value));
+$('#searchPaneInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') executeSearch($('#searchPaneInput').value);
+});
+
+// Global quick search
+$('#globalSearchInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    const q = e.target.value.trim();
+    if (q) {
+      switchTab('search');
+      $('#searchPaneInput').value = q;
+      executeSearch(q);
+    }
+  }
+});
+
+// ─── AI Chat (RAG) ──────────────────────────────────────────────────────────
+
+async function sendQuestion(text) {
+  if (!text || !text.trim()) return;
+  const question = text.trim();
+
+  // Add user message to UI
+  appendChatMessage('user', question);
+  $('#chatInput').value = '';
+
+  // Show typing indicator
+  const typingId = appendTypingIndicator();
+
+  try {
+    const data = await apiFetch('/questions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, top_k: 4 })
+    });
+
+    removeTypingIndicator(typingId);
+    appendChatMessage('assistant', data.answer, data.sources, data.model_used, data.confidence);
+
+    // Update engine tag
+    $('#chatEngineTag').textContent = `Model: ${data.model_used} (RAG)`;
+  } catch (e) {
+    removeTypingIndicator(typingId);
+    appendChatMessage('assistant', 'An error occurred while processing your question. Please try again.', [], 'Error', 0);
+  }
+}
+
+function appendChatMessage(role, text, sources = [], model = '', confidence = 0) {
+  const container = $('#chatMessagesContainer');
+  const row = document.createElement('div');
+  row.className = `message-row message-${role}`;
+
+  const avatar = document.createElement('div');
+  avatar.className = `message-avatar ${role === 'user' ? 'user-avatar' : 'bot-avatar'}`;
+  avatar.textContent = role === 'user' ? 'You' : 'AI';
+
+  const bubble = document.createElement('div');
+  bubble.className = 'message-bubble';
+
+  if (role === 'user') {
+    bubble.textContent = text;
+  } else {
+    bubble.innerHTML = renderMarkdown(text);
+
+    // Sources
+    if (sources && sources.length > 0) {
+      const srcBox = document.createElement('div');
+      srcBox.className = 'sources-box';
+      srcBox.innerHTML = `<div class="sources-title">Verified Sources</div>` +
+        sources.map(s =>
+          `<span class="source-tag-item" onclick="inspectDocument(${s.document_id})" title="${truncate(s.snippet, 200)}">📄 ${s.document_title} · P${s.page_number} · ${(s.score * 100).toFixed(0)}%</span>`
+        ).join('');
+      bubble.appendChild(srcBox);
+    }
+  }
+
+  row.appendChild(avatar);
+  row.appendChild(bubble);
+  container.appendChild(row);
+  container.scrollTop = container.scrollHeight;
+}
+
+let typingCounter = 0;
+function appendTypingIndicator() {
+  const container = $('#chatMessagesContainer');
+  const id = `typing-${++typingCounter}`;
+  const row = document.createElement('div');
+  row.className = 'message-row message-assistant';
+  row.id = id;
+  row.innerHTML = `
+    <div class="message-avatar bot-avatar">AI</div>
+    <div class="message-bubble" style="opacity:0.6;">
+      <em>Searching knowledge base and generating answer...</em>
+    </div>
+  `;
+  container.appendChild(row);
+  container.scrollTop = container.scrollHeight;
+  return id;
+}
+
+function removeTypingIndicator(id) {
+  const el = document.getElementById(id);
+  if (el) el.remove();
+}
+
+$('#sendQuestionBtn')?.addEventListener('click', () => sendQuestion($('#chatInput').value));
+$('#chatInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendQuestion($('#chatInput').value);
+  }
+});
+
+// Suggested prompt chips
+$$('.prompt-chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    const prompt = chip.dataset.prompt;
+    $('#chatInput').value = prompt;
+    sendQuestion(prompt);
+  });
+});
+
+// Hero Ask AI button
+$('#heroAskAiBtn')?.addEventListener('click', () => switchTab('chat'));
+
+// View all buttons on dashboard
+$('#viewAllDocsBtn')?.addEventListener('click', () => switchTab('library'));
+$('#viewAllQuestionsBtn')?.addEventListener('click', () => switchTab('chat'));
+
+// Chat history
+async function loadChatHistory() {
+  try {
+    const history = await apiFetch('/questions?limit=30');
+    const container = $('#chatMessagesContainer');
+
+    // Only pre-populate if chat is empty
+    if (container.children.length === 0 && history.length > 0) {
+      // Show a welcome message first
+      appendChatMessage('assistant',
+        '### Welcome to StudyAI Chat! 🧠\n\n' +
+        'I\'m your personal AI study assistant. I answer questions based on **your uploaded documents** using Retrieval-Augmented Generation (RAG).\n\n' +
+        '* Upload PDFs, text files, or create notes\n' +
+        '* Ask me any question about your materials\n' +
+        '* I\'ll find relevant sections and cite my sources\n\n' +
+        'Try one of the Quick Prompts above to get started!',
+        [], 'StudyAI', 1.0
+      );
+    }
+  } catch (e) {
+    console.error('Chat history load error:', e);
+  }
+}
+
+$('#clearChatHistoryBtn')?.addEventListener('click', async () => {
+  if (!confirm('Clear all question history? This cannot be undone.')) return;
+  try {
+    await apiFetch('/questions', { method: 'DELETE' });
+    $('#chatMessagesContainer').innerHTML = '';
+    showToast('Chat history cleared');
+    loadChatHistory();
+  } catch (e) {
+    console.error('Clear history error:', e);
+  }
+});
+
+// ─── Flashcards ──────────────────────────────────────────────────────────────
+
+async function populateFlashcardDocSelect() {
+  try {
+    const docs = await apiFetch('/documents');
+    const sel = $('#flashcardDocSelect');
+    sel.innerHTML = '<option value="">Choose a document...</option>' +
+      docs.map(d => `<option value="${d.id}">${d.title}</option>`).join('');
+  } catch (e) {
+    console.error('Flashcard select error:', e);
+  }
+}
+
+$('#loadFlashcardsBtn')?.addEventListener('click', async () => {
+  const docId = $('#flashcardDocSelect').value;
+  if (!docId) {
+    showToast('Please select a document first.', 'error');
+    return;
+  }
+
+  try {
+    showToast('Generating flashcards...');
+    const data = await apiFetch(`/documents/${docId}/flashcards`, { method: 'POST' });
+    const stage = $('#flashcardsStage');
+
+    if (!data.flashcards || data.flashcards.length === 0) {
+      stage.innerHTML = '<div class="empty-state">No flashcards could be generated from this document. Try a document with more structured content.</div>';
+      return;
+    }
+
+    let currentIdx = 0;
+    const cards = data.flashcards;
+
+    function renderCard(idx) {
+      const card = cards[idx];
+      stage.innerHTML = `
+        <div class="flashcard-viewport">
+          <div class="flashcard-inner" id="flashcardInner">
+            <div class="flashcard-face flashcard-front">
+              <span class="flashcard-label">Question ${idx + 1} of ${cards.length}</span>
+              <div class="flashcard-text">${card.question}</div>
+              <span class="flashcard-hint">Click to reveal answer</span>
+            </div>
+            <div class="flashcard-face flashcard-back">
+              <span class="flashcard-label">Answer</span>
+              <div class="flashcard-text">${card.answer}</div>
+              <span class="flashcard-hint">${card.hint || ''}</span>
+            </div>
+          </div>
+        </div>
+        <div class="flashcard-controls">
+          <button class="btn btn-secondary" id="fcPrev" ${idx === 0 ? 'disabled' : ''}>← Previous</button>
+          <span style="color:var(--text-sub);font-size:0.85rem;">${idx + 1} / ${cards.length}</span>
+          <button class="btn btn-primary" id="fcNext" ${idx === cards.length - 1 ? 'disabled' : ''}>Next →</button>
+        </div>
+      `;
+
+      $('#flashcardInner')?.addEventListener('click', () => {
+        $('#flashcardInner').classList.toggle('flipped');
+      });
+      $('#fcPrev')?.addEventListener('click', () => { if (idx > 0) renderCard(idx - 1); });
+      $('#fcNext')?.addEventListener('click', () => { if (idx < cards.length - 1) renderCard(idx + 1); });
+    }
+
+    renderCard(0);
+    showToast(`${cards.length} flashcards generated!`);
+  } catch (e) {
+    console.error('Flashcard error:', e);
+  }
+});
+
+// ─── Settings Modal ──────────────────────────────────────────────────────────
+
+$('#openSettingsBtn')?.addEventListener('click', async () => {
+  openModal('settingsModal');
+  try {
+    const settings = await apiFetch('/settings');
+    $('#geminiStatusHint').textContent = `Status: ${settings.gemini_api_key_configured ? '✓ Configured (' + settings.gemini_api_key_masked + ')' : 'Not configured'}`;
+    $('#openaiStatusHint').textContent = `Status: ${settings.openai_api_key_configured ? '✓ Configured (' + settings.openai_api_key_masked + ')' : 'Not configured'}`;
+    $('#settingProvider').value = settings.default_provider || 'auto';
+  } catch (e) {
+    console.error('Settings load error:', e);
+  }
+});
+$('#closeSettingsModalBtn')?.addEventListener('click', () => closeModal('settingsModal'));
+$('#cancelSettingsBtn')?.addEventListener('click', () => closeModal('settingsModal'));
+
+$('#settingsForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {};
+  const geminiKey = $('#geminiApiKey').value.trim();
+  const openaiKey = $('#openaiApiKey').value.trim();
+  if (geminiKey) payload.gemini_api_key = geminiKey;
+  if (openaiKey) payload.openai_api_key = openaiKey;
+  payload.default_provider = $('#settingProvider').value;
+
+  try {
+    await apiFetch('/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    showToast('Settings saved successfully!');
+    closeModal('settingsModal');
+  } catch (e) {
+    console.error('Settings save error:', e);
+  }
+});
+
+// ─── Modal Close Handlers ────────────────────────────────────────────────────
+
+$('#closeChunksModalBtn')?.addEventListener('click', () => closeModal('chunksModal'));
+$('#closeSummaryModalBtn')?.addEventListener('click', () => closeModal('summaryModal'));
+
+// Close modals on overlay click
+$$('.modal-overlay').forEach(overlay => {
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) overlay.classList.remove('active');
+  });
+});
+
+// ─── Init ────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  loadDashboard();
+});
