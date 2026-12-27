@@ -2,22 +2,31 @@ import os
 import sqlite3
 from typing import Generator
 from contextlib import contextmanager
+from app.services.cloud_config import hosted
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.abspath(os.getenv("STUDYAI_DATA_DIR",os.path.join(BASE_DIR, "data")))
 UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
 DB_PATH = os.path.join(DATA_DIR, "studyai.db")
 
-os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
-os.makedirs(UPLOADS_DIR, mode=0o700, exist_ok=True)
+if not hosted():
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+    os.makedirs(UPLOADS_DIR, mode=0o700, exist_ok=True)
 
 
 def get_db_connection() -> sqlite3.Connection:
     """Creates and returns a SQLite connection with Row factory enabled."""
+    if hosted():
+        from app.services.turso_db import connect
+        return connect()
     conn = sqlite3.connect(DB_PATH, timeout=3.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
+
+
+class CommitUncertain(sqlite3.OperationalError):
+    """Remote commit acknowledgement failed; the transaction may be durable."""
 
 
 @contextmanager
@@ -26,18 +35,24 @@ def get_db():
     conn = get_db_connection()
     try:
         yield conn
-        conn.commit()
+        try:conn.commit()
+        except sqlite3.Error:
+            if hosted():raise CommitUncertain("Remote commit outcome uncertain") from None
+            raise
     except Exception:
-        conn.rollback()
+        try:conn.rollback()
+        except sqlite3.Error:pass
         raise
     finally:
-        conn.close()
+        try:conn.close()
+        except sqlite3.Error:pass
 
 
 def init_db():
     """Initializes the SQLite database tables and indexes."""
     with get_db() as conn:
-        conn.execute("PRAGMA journal_mode = WAL;")
+        if not hosted():
+            conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
 
@@ -140,6 +155,12 @@ def init_db():
             UNIQUE(chunk_id,fingerprint)
         )""")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_review_cards_due ON review_cards(due_at,id)")
+
+        # Shared bounded rate windows (only used by the hosted profile).
+        cursor.execute("""CREATE TABLE IF NOT EXISTS request_windows (
+            key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL
+        )""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_request_windows_expiry ON request_windows(expires_at)")
 
         # Create indexes for fast lookup and search
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON document_chunks(document_id);")

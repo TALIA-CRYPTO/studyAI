@@ -1,0 +1,9 @@
+# Additional hash-verified Linux x86_64 CPython 3.12 hosted wheels.
+libsql-py==1.0.0 --hash=sha256:7e0a126204ddc76ae5a38cac9becf61a3a1e41ed56effba9f2f9018a0b1ec263
+vercel-blob==0.6.6 --hash=sha256:d7decab3a371878e7898ad5610fb57d56135c9c098ec8d05249c9f8a3d6a08e5
+httpcore2==2.18.2 --hash=sha256:cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9
+httpx2==2.18.2 --hash=sha256:fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9
+truststore==0.10.5 --hash=sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c
+vercel-headers==0.8.0 --hash=sha256:b565d966a4aff1a85410eed5f47e1edfa4c83a6d6b1870477d43bd78d16f16d5
+vercel-internal-core==0.3.4 --hash=sha256:338619e6d515d8c41acf6e6b107f0ee72067ec0aa905f97e6a4ad588e8678e61
+vercel-oidc==0.13.1 --hash=sha256:f32c29e95ad7cd4ac12a32fa89c946fcff732bb844e69a4f922df784cde388c6

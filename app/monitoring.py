@@ -126,7 +126,8 @@ class Metrics:
                     cost+=(row["input_tokens"]*input_price+row["output_tokens"]*output_price)/1e6
         cloud["estimated_cost_usd"]=round(cost,8) if known_cost else None
         storage=None
-        if os.getenv("STUDYAI_PRODUCTION_PREFLIGHT")=="1":
+        from app.services.cloud_config import hosted
+        if os.getenv("STUDYAI_PRODUCTION_PREFLIGHT")=="1" and not hosted():
             from app.database import DATA_DIR
             from app.services.operations import storage_status
             try:storage=storage_status(DATA_DIR)

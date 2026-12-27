@@ -1,5 +1,6 @@
 """Session authentication and bounded request controls for a single web worker."""
 import hashlib
+import ipaddress
 import hmac
 import os
 import re
@@ -14,6 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
+from app.services.cloud_config import hosted, validate
 
 COOKIE = "studyai_session"
 SESSION_SECONDS = 12 * 60 * 60
@@ -28,6 +30,9 @@ _auth_slots = threading.BoundedSemaphore(4)
 
 def rate_limit(key: str, limit: int, seconds: int = 60):
     """Bounded, per-process fixed windows. New keys fail closed when full."""
+    if hosted():
+        from app.services.shared_limits import enforce
+        return enforce(key,limit,seconds,MAX_KEYS)
     now = time.monotonic()
     with _lock:
         # Remove expired entries before admitting a new key.
@@ -131,7 +136,7 @@ class SecurityMiddleware:
         headers = {k.lower(): v for k,v in scope.get("headers", [])}
         path = scope.get("path", "")
         method = scope["method"]
-        production = os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1"
+        production = hosted() or os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1"
         async def secured_send(message):
             if message["type"] == "http.response.start":
                 message["headers"] = list(message.get("headers", [])) + [
@@ -148,6 +153,10 @@ class SecurityMiddleware:
         async def reject(status, detail, extra=None):
             await JSONResponse({"detail":detail}, status_code=status, headers=extra or {})(scope, receive, secured_send)
 
+        if hosted():
+            try:validate()
+            except (ValueError, OSError):
+                return await reject(503,"Durable storage configuration unavailable")
         if production:
             expected=urlsplit(os.getenv("STUDYAI_ORIGIN","")).netloc.casefold()
             hosts=[value for key,value in scope.get("headers",[]) if key.lower()==b"host"]
@@ -158,10 +167,18 @@ class SecurityMiddleware:
         if path.startswith("/api/"):
             ip = (scope.get("client") or ("unknown",0))[0]
             try:
-                rate_limit(f"ip:{ip}", 240)
-                if path in ("/api/auth/login", "/api/auth/register"):
-                    rate_limit(f"auth:{ip}:{path}", 10, 60)
-                    rate_limit("auth:global",120,60)
+                if hosted() and os.getenv("VERCEL")=="1":
+                    # Vercel overwrites this header at its ingress. Never trust
+                    # client-supplied forwarding headers in the self-hosted mode.
+                    try:ip=str(ipaddress.ip_address(headers.get(b"x-vercel-forwarded-for",b"").decode("ascii")))
+                    except (ValueError,UnicodeError):ip="unknown"
+                def limits():
+                    rate_limit(f"ip:{ip}", 240)
+                    if path in ("/api/auth/login", "/api/auth/register"):
+                        rate_limit(f"auth:{ip}:{path}", 10, 60)
+                        rate_limit("auth:global",120,60)
+                if hosted():await run_in_threadpool(limits)
+                else:limits()
             except HTTPException as exc:
                 return await reject(exc.status_code, exc.detail, exc.headers)
             if method not in ("GET","HEAD","OPTIONS"):
@@ -178,7 +195,7 @@ class SecurityMiddleware:
                 except HTTPException as exc:
                     return await reject(exc.status_code,exc.detail)
             if method in ("POST","PUT","PATCH"):
-                limit = MAX_BODY if is_upload_path(path) else MAX_JSON
+                limit = (4_400_000 if hosted() else MAX_BODY) if is_upload_path(path) else MAX_JSON
                 raw_length = headers.get(b"content-length")
                 try:
                     if raw_length is not None and (int(raw_length)<0 or int(raw_length)>limit):

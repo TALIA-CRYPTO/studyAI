@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from app.database import init_db, get_db
+from app.services.cloud_config import hosted, validate
 from app.services.document_processor import DocumentProcessor
 from app.services.embeddings import EmbeddingService
 from app.routes.documents import router as documents_router
@@ -204,12 +205,23 @@ Relational databases guarantee reliability through ACID properties:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Optional strict production preflight before creating or migrating the database.
-    if os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1":
+    if hosted():
+        from app.services.release import verify_runtime_lock, ROOT
+        validate()
+        verify_runtime_lock()
+        verify_runtime_lock(ROOT/"requirements-vercel.lock.txt")
+        # Migrations are explicit operator actions, never executed concurrently
+        # by serverless cold starts.
+        with get_db() as conn:
+            conn.execute("SELECT 1 FROM request_windows LIMIT 1").fetchone()
+            conn.execute("SELECT revision FROM documents LIMIT 1").fetchone()
+            conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    elif os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1":
         from app.database import DATA_DIR
         from app.services.release import verify_runtime_lock, validate_storage
         verify_runtime_lock()
         validate_storage(DATA_DIR)
-    init_db()
+    if not hosted():init_db()
     # Sample seeding is disabled for multi-user operation.
     task=asyncio.create_task(periodic_metrics()) if monitoring_enabled() else None
     try:
