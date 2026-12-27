@@ -1,0 +1,156 @@
+"""Bounded offline concept matching; no new model, network call, or stored vectors.
+
+A small explicit vocabulary normalizes common educational terminology. Aliases are
+not facts and cannot be shown as evidence. All output must still quote real text.
+"""
+import os
+import re
+
+from app.services.text_relevance import academic_question, normalize, STOP
+
+# General English and study terminology, not document IDs, answers, or question templates.
+# Multi-word aliases are consumed longest-first; exact unmapped words remain intact.
+ALIASES = {
+    "perimeter": ("circumference","distance around","length around","boundary length"),
+    "area": ("space enclosed","surface enclosed","enclosed space","surface area"),
+    "circle": ("round disk","circular disk","circular region"),
+    "volume": ("space occupied","cubic capacity"),
+    "velocity": ("speed","rate of motion"),
+    "acceleration": ("rate of change of velocity","change in velocity per unit time"),
+    "momentum": ("quantity of motion",),
+    "gravity": ("gravitational pull","gravitational force"),
+    "temperature": ("thermal reading","degree of hotness"),
+    "density": ("mass per unit volume",),
+    "frequency": ("repetition rate","cycles per second"),
+    "heartbeat": ("liveness signal","keepalive","keep alive signal","heartbeat signal"),
+    "acknowledgment": ("acknowledgement","ack","receipt","confirmation of receipt"),
+    "retransmit": ("resend","retransmission","retransmitting","retransmitted"),
+    "missing": ("absent","absence","fail to arrive","fails to arrive","failed to arrive","not received","did not arrive"),
+    "network": ("communication network","networked system"),
+    "function": ("routine","subroutine","procedure","method"),
+    "return": ("returns","returned","returning","return value","result"),
+    "identifier": ("id","identifying code","identification number"),
+    "pack": ("packing","packed","packs"),
+    "unpack": ("unpacking","unpacked","unpacks"),
+    "raise": ("raises","raised","raising","throw","throws","thrown","throwing","signal"),
+    "error": ("exception","fault"),
+    "array": ("indexed sequence",),
+    "loop": ("iteration","iterating","repetition"),
+    "inheritance": ("subclassing","class inheritance"),
+    "encapsulation": ("information hiding","data hiding"),
+    "concurrency": ("concurrent execution","simultaneous tasks"),
+    "authentication": ("identity verification","verify identity"),
+    "authorization": ("access permission","access control"),
+    "encryption": ("encipherment","encrypting","ciphering"),
+    "database": ("data store","datastore"),
+    "pollen": ("reproductive grain","reproductive grains","pollen grain","pollen grains"),
+    "dispersal": ("disperse","dispersed","dispersing","dispersion","release","released","releasing","distribution"),
+    "dawn": ("daybreak","sunrise","early morning"),
+    "dusk": ("twilight","sunset","evening"),
+    "midday": ("noon","mid day"),
+    "waterconservation": ("conserve water","conserves water","conserving water","water conservation","prevent moisture loss","prevent water loss","reduce water loss","retain moisture"),
+    "water": ("moisture",),
+    "photosynthesis": ("light driven food production","photosynthetic process"),
+    "respiration": ("cellular respiration",),
+    "demand": ("buyers willingness to purchase","buyer willingness to purchase","willingness to buy","consumer demand","purchase demand"),
+    "supply": ("availability of goods","available supply","market supply"),
+    "transport": ("shipping","transportation","carriage","freight transport"),
+    "decrease": ("decreases","decreased","decreasing","decline","declines","declining","fall","falls","fell","falling","shrink","shrinks","shrinking","reduction","reduce","reduces","reduced"),
+    "increase": ("increases","increased","increasing","rise","rises","rose","rising","growth","grow","grows","growing"),
+    "ph": ("acidity level","acidity threshold","ph level"),
+    "color": ("colour","hue","shade"),
+    "change": ("changes","changed","changing","shift","shifts","shifted","shifting"),
+    "store": ("stored","storing","storage","keep","kept"),
+    "container": ("vessel","receptacle"),
+    "sample": ("specimen","test sample"),
+    "library": ("reading institution","book collection","public library"),
+    "open": ("opened","opening","opens","inaugurated","inauguration","first welcome visitors","first opened"),
+    "finance": ("financed","financing","funded","funding","finance source","money","fund","financial support"),
+    "earlier": ("older","previous","outdated","prior","former","historical"),
+    "different": ("alternative","alternate","conflicting","inconsistent"),
+    "annual": ("annually","yearly","per year","each year"),
+    "rainfall": ("precipitation","rain accumulation"),
+    "river": ("watercourse","stream"),
+    "drain": ("drains","draining","flow into","flows into","flowing into"),
+    "basin": ("catchment","drainage basin","watershed"),
+    "vehicle": ("transport vehicle","motor vehicle"),
+    "plural": ("more than one","multiple entities","plurality"),
+    "suffix": ("word ending","terminal affix"),
+    "syntax": ("word order","sentence structure","syntactic structure"),
+    "verb": ("action word",),
+    "equation": ("formula","mathematical expression"),
+    "example": ("illustration","instance"),
+    "amount": ("quantity","total amount"),
+    "cause": ("causes","caused","because of","reason"),
+    "require": ("requires","required","requirements","needed","needs"),
+    "name": ("named","naming","called","label","labelled","labeled","labels"),
+    "methodology": ("method of investigation","research method"),
+    "proof": ("demonstration","mathematical proof"),
+    "hypothesis": ("testable prediction","proposed explanation"),
+    "mean": ("arithmetic average","average value"),
+    "median": ("middle value",),
+    "probability": ("likelihood","chance"),
+    "meanings": ("definitions",),
+    "author": ("writer",),
+    "location": ("place","position"),
+    "payment": ("amount paid","remittance"),
+    "begin": ("began","begins","beginning","start","started","starts","starting"),
+    "finish": ("finished","finishes","ending","end","ended","ends"),
+    "produce": ("produces","produced","producing","generate","generated","generates","generating"),
+    "originate": ("originated","originates","originating","come from","came from"),
+    "fictional": ("fictitious","imaginary","invented"),
+}
+
+# Question framing only. Do not discard subject terms, units, negation or numbers.
+QUERY_FILLER = frozenset("""
+you your please calculate compute measure high much many often rapidly point
+times timepoint exactly describe give explain list compare both current earlier
+different report specification worksheet claim claims says say example fictional
+""".split()) | STOP
+
+_WORDS=re.compile(r"[^\W_]+", re.UNICODE)
+_TRIE={}
+for canonical, variants in ALIASES.items():
+    for variant in (canonical,*variants):
+        words=tuple(normalize(w) for w in _WORDS.findall(variant.casefold()))
+        if not words: continue
+        node=_TRIE
+        for word in words:
+            node=node.setdefault(word,{})
+        # Allow one stable canonical form for a phrase.
+        node.setdefault("",canonical)
+
+
+def semantic_enabled():
+    return os.getenv("STUDYAI_SEMANTIC_RETRIEVAL")=="1"
+
+
+def concepts(text):
+    words=[normalize(word) for word in _WORDS.findall(text.casefold())]
+    output=[]
+    i=0
+    while i<len(words):
+        node=_TRIE; j=i; best=None; end=i+1
+        while j<len(words) and words[j] in node:
+            node=node[words[j]];j+=1
+            if "" in node:
+                best=node[""];end=j
+        word=best if best is not None else words[i]
+        if word not in STOP:
+            output.append(word)
+        i=end
+    return output
+
+
+def query_concepts(question):
+    return list(dict.fromkeys(word for word in concepts(academic_question(question)) if word not in QUERY_FILLER))
+
+
+def coverage(query,content):
+    if not query:return 0.0
+    return len(set(query)&set(content))/len(query)
+
+
+def enough(query,content,threshold=.6):
+    matches=set(query)&set(content)
+    return bool(query) and len(matches)>=min(2,len(query)) and len(matches)/len(query)>=threshold

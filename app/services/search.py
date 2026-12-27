@@ -5,6 +5,7 @@ from collections import Counter
 from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional
 from app.services.embeddings import EmbeddingService
+from app.services.semantic import semantic_enabled, concepts, query_concepts, coverage
 
 
 class SearchService:
@@ -98,6 +99,30 @@ class SearchService:
         rows = cursor.fetchall()
 
         if not rows:
+            return []
+
+        # Phase 4B: bounded concept retrieval on the existing owner-filtered rows.
+        # No new embeddings or migration. The pure legacy semantic mode is unchanged.
+        if mode=="hybrid" and semantic_enabled():
+            query_words=query_concepts(query)
+            if query_words:
+                ranked=[]
+                for row in rows:
+                    content=row["content"]
+                    concept_score=coverage(query_words,concepts(content))
+                    if not concept_score:
+                        continue
+                    lexical_score=cls._calculate_lexical_score(query,content,row["document_title"],row["tags"] or "")
+                    score=round(.83*concept_score+.17*lexical_score,4)
+                    ranked.append({"chunk_id":row["chunk_id"],"document_id":row["document_id"],
+                                   "chunk_index":row["chunk_index"],"page_number":row["page_number"],
+                                   "document_title":row["document_title"],"category":row["category"],"tags":row["tags"],
+                                   "content":content,"score":score,"lexical_score":lexical_score,
+                                   "semantic_score":round(concept_score,4)})
+                ranked.sort(key=lambda x:(-x["score"],x["chunk_id"]))
+                for item in ranked[:top_k]:
+                    item["snippet"]=cls._create_snippet(item["content"],query)
+                return ranked[:top_k]
             return []
 
         # Generate query embedding for semantic comparison

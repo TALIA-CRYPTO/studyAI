@@ -7,6 +7,7 @@ from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from app.monitoring import metrics
+from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage
 
 
 @dataclass(frozen=True)
@@ -135,13 +136,14 @@ The server independently validates every selected quote and constructs the answe
     def bound_context(question, chunks, max_chars=2000):
         """For oversized legacy chunks retain a question-relevant window, never silently
         prefer the first characters. New chunks are already bounded by ingestion."""
-        query=set(question_terms(question))
+        semantic=semantic_enabled()
+        query=set(query_concepts(question) if semantic else question_terms(question))
         result=[]
         for chunk in chunks[:6]:
             content=chunk["content"]
             if len(content)>max_chars:
                 parts=sentences(content)
-                best=max(parts,key=lambda s:len(set(terms(s)) & query),default="")
+                best=max(parts,key=lambda s:len(set(concepts(s) if semantic else terms(s)) & query),default="")
                 start=content.find(best) if best else 0
                 if len(best)>max_chars:
                     # Prefer a matching term within a long uninterrupted sentence.
@@ -158,6 +160,26 @@ The server independently validates every selected quote and constructs the answe
     @classmethod
     def select_evidence(cls, question, chunks):
         """Conservative lexical evidence gate; hash similarity alone never proves relevance."""
+        if semantic_enabled():
+            query=query_concepts(question)
+            if not query:return []
+            candidates=[]
+            for chunk in chunks:
+                for quote in sentences(chunk["content"]):
+                    if len(quote)<12 or quote.startswith("#") or looks_like_instruction(quote):
+                        continue
+                    words=concepts(quote)
+                    if not enough(query,words,.55):continue
+                    score=coverage(query,words)
+                    candidates.append(Evidence(chunk,quote,score))
+            candidates.sort(key=lambda e:(-e.relevance,-e.chunk["score"],e.chunk["chunk_id"],e.quote))
+            selected=[];seen=set()
+            for item in candidates:
+                if item.relevance<candidates[0].relevance*.78:break
+                if item.quote in seen:continue
+                selected.append(item);seen.add(item.quote)
+                if len(selected)==4:break
+            return selected
         query=question_terms(question)
         if not query:
             return []
