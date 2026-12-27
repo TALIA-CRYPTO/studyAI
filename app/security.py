@@ -131,6 +131,7 @@ class SecurityMiddleware:
         headers = {k.lower(): v for k,v in scope.get("headers", [])}
         path = scope.get("path", "")
         method = scope["method"]
+        production = os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1"
         async def secured_send(message):
             if message["type"] == "http.response.start":
                 message["headers"] = list(message.get("headers", [])) + [
@@ -140,11 +141,20 @@ class SecurityMiddleware:
                     (b"content-security-policy", b"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'"),
                     (b"cache-control", b"no-store"),
                 ]
+                if production and scope.get("scheme")=="https":
+                    message["headers"].append((b"strict-transport-security",b"max-age=31536000"))
             await send(message)
 
         async def reject(status, detail, extra=None):
             await JSONResponse({"detail":detail}, status_code=status, headers=extra or {})(scope, receive, secured_send)
 
+        if production:
+            expected=urlsplit(os.getenv("STUDYAI_ORIGIN","")).netloc.casefold()
+            hosts=[value for key,value in scope.get("headers",[]) if key.lower()==b"host"]
+            if scope.get("scheme")!="https" or len(hosts)!=1 or hosts[0].decode("latin1").casefold()!=expected or not expected:
+                return await reject(400,"Invalid secure request origin")
+            if path in ("/docs","/docs/oauth2-redirect","/redoc","/openapi.json"):
+                return await reject(404,"Not found")
         if path.startswith("/api/"):
             ip = (scope.get("client") or ("unknown",0))[0]
             try:

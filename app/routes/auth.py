@@ -1,5 +1,6 @@
 """Private-account registration, login and revocable sessions."""
 import re
+import os
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -72,4 +73,4 @@ def me(user_id:int=Depends(require_user)):
 def logout(request:Request,response:Response,user_id:int=Depends(require_user)):
     with get_db() as conn:
         conn.execute("DELETE FROM sessions WHERE token_hash=?",(token_hash(request.cookies[COOKIE]),))
-    response.delete_cookie(COOKIE,path="/",httponly=True,samesite="strict")
+    response.delete_cookie(COOKIE,path="/",httponly=True,samesite="strict",secure=os.getenv("STUDYAI_INSECURE_HTTP") != "1")

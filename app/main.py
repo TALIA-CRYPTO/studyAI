@@ -206,8 +206,9 @@ async def lifespan(app: FastAPI):
     # Optional strict production preflight before creating or migrating the database.
     if os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1":
         from app.database import DATA_DIR
-        from app.services.operations import preflight
-        preflight(DATA_DIR)
+        from app.services.release import verify_runtime_lock, validate_storage
+        verify_runtime_lock()
+        validate_storage(DATA_DIR)
     init_db()
     # Sample seeding is disabled for multi-user operation.
     task=asyncio.create_task(periodic_metrics()) if monitoring_enabled() else None
@@ -258,6 +259,17 @@ app.include_router(search_router, prefix="/api")
 app.include_router(questions_router, prefix="/api")
 app.include_router(stats_router, prefix="/api")
 app.include_router(reviews_router, prefix="/api")
+
+
+@app.get("/healthz", include_in_schema=False)
+def health():
+    # Readiness only. No version, database path, account count or document metadata.
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return JSONResponse({"status":"unavailable"},status_code=503)
+    return {"status":"ok"}
 
 
 # Frontend static files and SPA route
