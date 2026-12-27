@@ -127,3 +127,22 @@ class LearningBrowserTests(unittest.TestCase):
             expect(page.locator('#chunksListContainer')).to_contain_text("revised synthetic pigment")
             self.assertEqual(page.locator('#chunksModalTitle img').count(),0)
             self.assertIsNone(page.evaluate("window.xssExecuted"))
+
+    def test_personalized_dashboard_shows_due_and_feedback(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ,{"STUDYAI_PERSONAL_DASHBOARD":"1"}), workspace() as (page,base):
+            r=page.request.post(base+"/api/documents/notes",headers=HEADERS,data={"title":"Synthetic","content":"Chlorophyll is a pigment.","category":"<img src=x onerror=window.xssExecuted=1>"})
+            self.assertEqual(r.status,201)
+            doc=r.json()["id"]
+            self.assertEqual(page.request.post(base+f"/api/reviews/documents/{doc}",headers=HEADERS).status,200)
+            q=page.request.post(base+"/api/questions",headers=HEADERS,data={"question":"What is chlorophyll?"}).json()
+            self.assertEqual(page.request.put(base+f"/api/questions/{q['id']}/feedback",headers=HEADERS,data={"rating":"incorrect"}).status,200)
+            page.reload()
+            panel=page.locator('#personalStudyDashboard')
+            expect(panel).to_be_visible()
+            expect(panel).to_contain_text("1 due")
+            expect(panel).to_contain_text("Incorrect: 1")
+            expect(panel).to_contain_text("<img src=x")
+            self.assertEqual(panel.locator('img').count(),0)
+            panel.get_by_role("button",name="Review due cards").click()
+            expect(page.locator('#pane-flashcards')).to_be_visible()

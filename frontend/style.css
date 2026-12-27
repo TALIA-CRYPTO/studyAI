@@ -1590,3 +1590,11 @@ button.source-tag-item { font-family: inherit; text-align: left; }
 #documentEditForm { border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
 #documentEditForm textarea { width: 100%; resize: vertical; }
 #editNoteField[hidden], #documentEditForm[hidden], #editDocumentBtn[hidden] { display: none !important; }
+.personal-study { margin-bottom: 24px; }
+.personal-study[hidden] { display: none !important; }
+.personal-study-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,250px),1fr)); gap: 20px; padding: 0 24px 24px; }
+.personal-study-section { min-width: 0; overflow-wrap: anywhere; }
+.personal-study-section h4 { margin: 6px 0 12px; }
+.personal-subject-row { display: grid; gap: 4px; margin: 12px 0; font-size: .85rem; }
+.personal-subject-row progress { width: 100%; height: 8px; accent-color: var(--primary); }
+.personal-activity-title { margin-top: 12px; font-size: .9rem; }

@@ -153,10 +153,75 @@ async function loadDashboard() {
       `).join('');
     }
 
+    renderPersonalDashboard(stats.study_dashboard);
     // Populate category selects across app
     populateCategorySelects(stats.categories);
   } catch (e) {
     console.error('Dashboard load error:', e);
+  }
+}
+
+const studyActions = {
+  review_due: ['Review due cards', 'You have cards ready for review.', 'flashcards'],
+  practice_subject: ['Practice difficult cards', 'Revisit material you found difficult; scheduled reviews remain unchanged.', 'flashcards'],
+  revisit_feedback: ['Revisit answers', 'Check questions you rated as needing improvement.', 'chat'],
+  add_document: ['Upload material', 'Add study material to start building your knowledge base.', 'upload'],
+  create_deck: ['Create a review deck', 'Turn your notes into scheduled revision cards.', 'flashcards'],
+  ask_question: ['Ask a question', 'Explore your study material with a cited answer.', 'chat'],
+  continue_studying: ['Open library', 'Continue studying your saved material.', 'library']
+};
+let studyAction = 'continue_studying';
+$('#studyActionBtn').addEventListener('click', () => {
+  const target = studyActions[studyAction][2];
+  if (target === 'upload') openModal('uploadModal');
+  else switchTab(target);
+});
+function renderPersonalDashboard(data) {
+  const panel = $('#personalStudyDashboard');
+  const body = $('#personalStudyBody');
+  body.replaceChildren();
+  panel.hidden = !data;
+  if (!data) return;
+  studyAction = Object.hasOwn(studyActions, data.recommended_action) ? data.recommended_action : 'continue_studying';
+  const [label, description] = studyActions[studyAction];
+  $('#studyActionBtn').textContent = label;
+  $('#studyRecommendation').textContent = description;
+  const addSection = title => {
+    const section = reviewText('div', '', 'personal-study-section');
+    section.appendChild(reviewText('h4', title));
+    body.appendChild(section);
+    return section;
+  };
+  const ratings = {helpful:'Helpful',incorrect:'Incorrect',incomplete:'Incomplete',irrelevant:'Irrelevant',incorrect_citation:'Incorrect citation'};
+  if (data.reviews) {
+    const progress = addSection('Revision progress');
+    const r = data.reviews;
+    progress.appendChild(reviewText('p', `${r.due} due · ${r.reviewed_today} reviewed today (UTC) · ${r.difficult} need practice`, 'review-notice'));
+    for (const subject of r.subjects) {
+      const row = reviewText('div', '', 'personal-subject-row');
+      row.append(reviewText('strong', subject.category), reviewText('span', `${subject.reviewed}/${subject.total} reviewed · ${subject.difficult} difficult`));
+      const meter = document.createElement('progress');
+      meter.max = Math.max(subject.total, 1); meter.value = subject.reviewed;
+      meter.setAttribute('aria-label', `Reviewed cards: ${subject.category}`);
+      row.appendChild(meter); progress.appendChild(row);
+    }
+    if (!r.subjects.length) progress.appendChild(reviewText('p','No revision cards saved.'));
+    if (r.subject_count > r.subjects.length) progress.appendChild(reviewText('p', `Showing ${r.subjects.length} of ${r.subject_count} subjects.`));
+    if (data.recent_reviews.length) {
+      const recent = addSection('Recently reviewed cards');
+      for (const item of data.recent_reviews) {
+        recent.append(reviewText('p', item.question, 'personal-activity-title'),
+          reviewText('span', `${item.category} · ${item.last_rating} · ${new Date(item.last_review_at * 1000).toLocaleDateString()}`, 'field-hint'));
+      }
+    }
+  }
+  if (data.feedback_counts) {
+    const feedback = addSection('Answer feedback');
+    feedback.appendChild(reviewText('p', Object.entries(ratings).map(([key, value]) => `${value}: ${data.feedback_counts[key] || 0}`).join(' · '), 'review-notice'));
+    for (const item of data.recent_feedback) {
+      feedback.append(reviewText('p', item.question, 'personal-activity-title'),
+        reviewText('span', ratings[item.rating], 'field-hint'));
+    }
   }
 }
 
