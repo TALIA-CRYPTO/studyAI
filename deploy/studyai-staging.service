@@ -1,0 +1,28 @@
+[Unit]
+Description=StudyAI isolated staging workspace
+After=network.target
+
+[Service]
+Type=simple
+User=studyai-staging
+Group=studyai-staging
+WorkingDirectory=/opt/studyai-staging
+EnvironmentFile=/etc/studyai-staging/studyai.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=studyai-staging
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/studyai-staging/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log --limit-concurrency 32 --timeout-keep-alive 5 --timeout-graceful-shutdown 25
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/studyai-staging
+
+[Install]
+WantedBy=multi-user.target
