@@ -18,8 +18,18 @@ class Credentials(BaseModel):
     password: str = Field(min_length=1,max_length=128)
 
 
+def registration_enabled():
+    return os.getenv("STUDYAI_REGISTRATION_ENABLED","1")=="1"
+
+
+@router.get("/config")
+def auth_config():
+    return {"registration_enabled":registration_enabled()}
+
+
 @router.post("/register",status_code=201)
 def register(payload: Credentials,response: Response):
+    if not registration_enabled():raise HTTPException(403,"Registration is closed")
     if len(payload.password)<12:
         raise HTTPException(422,"Password must have at least 12 characters")
     username=payload.username.lower()

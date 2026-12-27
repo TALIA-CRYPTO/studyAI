@@ -1226,7 +1226,11 @@ async function initializeAccount() {
   try {
     const response = await fetch(API + '/auth/me', { credentials:'same-origin' });
     if (response.ok) showAccount(await response.json());
-    else $('#accountScreen').hidden = false;
+    else {
+      const config = await fetch(API + '/auth/config', { credentials:'same-origin' });
+      if (config.ok) $('#toggleAccountMode').hidden = !(await config.json()).registration_enabled;
+      $('#accountScreen').hidden = false;
+    }
   } catch {
     $('#accountScreen').hidden = false;
     $('#accountError').textContent = 'Unable to reach StudyAI. Try again.';

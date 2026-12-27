@@ -23,7 +23,9 @@ def run(output):
     base=os.environ.copy()
     for key in ("GEMINI_API_KEY","OPENAI_API_KEY"):
         base.pop(key,None)
-    base.update(STUDYAI_PRODUCTION_PREFLIGHT="0",STUDYAI_ENABLE_CLOUD="0",STUDYAI_INSECURE_HTTP="0")
+    base.pop("STUDYAI_ORIGIN",None)
+    base.update(STUDYAI_PRODUCTION_PREFLIGHT="0",STUDYAI_ENABLE_CLOUD="0",STUDYAI_INSECURE_HTTP="0",
+                STUDYAI_REGISTRATION_ENABLED="1",WEB_CONCURRENCY="1",STUDYAI_DATA_DIR=str(output/"disposable-data"))
     default=dict(base,**{"STUDYAI_"+f:"0" for f in FLAGS})
     enabled=dict(base,**{"STUDYAI_"+f:"1" for f in FLAGS})
     python=sys.executable
@@ -42,7 +44,7 @@ def run(output):
         ("browser",[python,"-m","unittest","tests.browser_security","tests.browser_sources","tests.browser_learning","tests.browser_production","-v"],enabled),
         ("smoke",[python,"test_api.py"],enabled),
         ("frontend",["node","tests/frontend_security.cjs"],default),
-        ("dependency_audit",[python,"-m","pip_audit","-r","requirements.lock.txt","--no-deps","--disable-pip","--format","json","-o",str(output/"dependency_audit.json")],default),
+        ("dependency_audit",[python,"-m","pip_audit","-r","requirements.lock.txt","-r","requirements-dev.lock.txt","--no-deps","--disable-pip","--format","json","-o",str(output/"dependency_audit.json")],default),
     ]
     if checks["pins"]["passed"]:
         for name,command,env in jobs:
