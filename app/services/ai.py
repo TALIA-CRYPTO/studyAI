@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from app.services.text_relevance import academic_question, question_terms, terms, sentences, looks_like_instruction
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
+from app.monitoring import metrics
 
 
 @dataclass(frozen=True)
@@ -54,23 +55,35 @@ The server independently validates every selected quote and constructs the answe
         return json.dumps({"question":question[:4000],"untrusted_sources":sources},ensure_ascii=False)
 
     @staticmethod
-    async def _post_json(url, payload, headers):
-        # Bound wall time, including backoff. Never retry an ambiguous read/write timeout.
+    async def _post_json(url, payload, headers, provider):
+        # Bound wall time including backoff; account for each actual POST.
         try:
             async with asyncio.timeout(20):
                 async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as client:
                     for attempt in range(2):
+                        metrics.provider_attempt(provider)
                         try:
                             response = await client.post(url, json=payload, headers=headers)
-                        except (httpx.ConnectError, httpx.ConnectTimeout):
+                        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                            metrics.provider_result(provider,timed_out=isinstance(exc,httpx.TimeoutException))
                             if attempt: return None
+                        except httpx.HTTPError as exc:
+                            metrics.provider_result(provider,timed_out=isinstance(exc,httpx.TimeoutException))
+                            return None
+                        except asyncio.CancelledError:
+                            metrics.provider_result(provider)
+                            raise
                         else:
                             if response.status_code == 200:
-                                data = response.json()
+                                try:
+                                    data = response.json()
+                                except ValueError:
+                                    data = None
+                                metrics.provider_result(provider,data)
                                 return data if isinstance(data, dict) else None
+                            metrics.provider_result(provider)
                             if attempt or response.status_code not in (429, 502, 503, 504):
                                 return None
-                            # Do not retry when the provider asks for a longer wait.
                             retry_after = response.headers.get("Retry-After")
                             if retry_after:
                                 try:
@@ -82,7 +95,10 @@ The server independently validates every selected quote and constructs the answe
                                 await asyncio.sleep(delay)
                                 continue
                         await asyncio.sleep(.2)
-        except (TimeoutError, httpx.HTTPError, ValueError):
+        except TimeoutError:
+            metrics.increment("provider_total_timeout")
+            return None
+        except (httpx.HTTPError, ValueError):
             return None
         return None
 
@@ -93,7 +109,7 @@ The server independently validates every selected quote and constructs the answe
             {"contents":[{"role":"user","parts":[{"text":prompt}]}],
              "system_instruction":{"parts":[{"text":system_prompt or cls.SYSTEM_PROMPT}]},
              "generationConfig":{"temperature":.3,"maxOutputTokens":1024}},
-            {"x-goog-api-key":api_key})
+            {"x-goog-api-key":api_key},"gemini")
         try:
             output=data["candidates"][0]["content"]["parts"][0]["text"]
             return output if isinstance(output,str) else None
@@ -106,7 +122,7 @@ The server independently validates every selected quote and constructs the answe
             "https://api.openai.com/v1/chat/completions",
             {"model":"gpt-4o-mini","messages":[{"role":"system","content":system_prompt or cls.SYSTEM_PROMPT},
                  {"role":"user","content":prompt}],"temperature":.3,"max_tokens":1024},
-            {"Authorization":f"Bearer {api_key}"})
+            {"Authorization":f"Bearer {api_key}"},"openai")
         try:
             output=data["choices"][0]["message"]["content"]
             return output if isinstance(output,str) else None
@@ -231,6 +247,7 @@ The server independently validates every selected quote and constructs the answe
                 evidence=selected
                 model="Gemini evidence selector" if provider=="gemini" else "OpenAI evidence selector"
             else:
+                metrics.increment("cloud_fallback")
                 model="StudyAI Smart Engine (cloud response unavailable or invalid)"
         relevance=round(max((e.chunk["score"] for e in evidence),default=0.0),2)
         return AnswerResult(cls.render_evidence(evidence),model,relevance,evidence)

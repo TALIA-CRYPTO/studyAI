@@ -1,4 +1,5 @@
 import os
+import asyncio
 import sqlite3
 import json
 from contextlib import asynccontextmanager
@@ -6,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from app.security import SecurityMiddleware
+from app.monitoring import MonitoringMiddleware, metrics, enabled as monitoring_enabled, periodic_metrics
 from app.routes.auth import router as auth_router
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -203,8 +205,17 @@ async def lifespan(app: FastAPI):
     # Startup: Initialize database schema and initial seed data
     init_db()
     # Sample seeding is disabled for multi-user operation.
-    yield
-    # Shutdown logic if any
+    task=asyncio.create_task(periodic_metrics()) if monitoring_enabled() else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            metrics.emit()
 
 
 app = FastAPI(
@@ -216,6 +227,7 @@ app = FastAPI(
 
 # Same-origin deployment; no wildcard CORS.
 app.add_middleware(SecurityMiddleware)
+app.add_middleware(MonitoringMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
@@ -228,7 +240,9 @@ async def safe_validation_error(request, exc):
 async def safe_database_error(request, exc):
     code = getattr(exc, "sqlite_errorcode", 0)
     if code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or str(exc) in ("database is locked", "database table is locked"):
+        metrics.increment("sqlite_busy")
         return JSONResponse({"detail":"Storage is busy. Try again shortly."}, status_code=503, headers={"Retry-After":"1"})
+    metrics.increment("sqlite_error")
     return JSONResponse({"detail":"Storage is temporarily unavailable."}, status_code=500)
 
 

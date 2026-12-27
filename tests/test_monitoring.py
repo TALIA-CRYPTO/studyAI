@@ -25,7 +25,7 @@ class MonitoringTests(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for p in (patch.object(database,"DB_PATH",str(Path(tmp.name)/"test.db")),
-                  patch.dict(os.environ,{"STUDYAI_MONITORING":"1","STUDYAI_ENABLE_CLOUD":"0"})):
+                  patch.dict(os.environ,{"STUDYAI_MONITORING":"1","STUDYAI_ENABLE_CLOUD":"0","STUDYAI_OPENAI_INPUT_USD_PER_MILLION":"","STUDYAI_OPENAI_OUTPUT_USD_PER_MILLION":""})):
             p.start();self.addCleanup(p.stop)
         database.init_db()
         self.client=TestClient(app,base_url="https://testserver",headers={"X-StudyAI-Request":"1"})
@@ -63,7 +63,7 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(snapshot["timings"]["retrieval"]["count"],3)
         self.assertEqual(snapshot["timings"]["answer_generation"]["count"],2)
         self.assertEqual(snapshot["cloud"]["estimated_cost_usd"],0)
-        with self.assertLogs("studyai.metrics",level="INFO") as log:
+        with self.assertLogs("uvicorn.error.studyai_metrics",level="INFO") as log:
             self.metrics.emit()
         output=json.dumps(snapshot)+" ".join(log.output)
         for secret in ("private-monitor-user","synthetic-monitor-password","PRIVATE-TITLE","PRIVATE-CONTENT","PRIVATE-QUESTION","database is locked","chlorophyll"):
@@ -101,3 +101,27 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(snapshot["cloud"]["gemini"]["timeouts"],1)
         self.assertEqual(snapshot["cloud"]["gemini"]["unknown_usage_attempts"],1)
         self.assertNotIn("PRIVATE-",json.dumps(snapshot))
+
+
+    def test_retry_counts_and_optional_cost_estimate(self):
+        real=httpx.AsyncClient
+        responses=[httpx.Response(503),httpx.Response(200,json={"choices":[{"message":{"content":"mocked"}}],"usage":{"prompt_tokens":1000,"completion_tokens":500}})]
+        def handler(req):
+            return responses.pop(0)
+        with patch("app.services.ai.httpx.AsyncClient",side_effect=lambda **kw:real(transport=httpx.MockTransport(handler),**kw)), patch.dict(os.environ,{"STUDYAI_OPENAI_INPUT_USD_PER_MILLION":"1","STUDYAI_OPENAI_OUTPUT_USD_PER_MILLION":"2"}):
+            self.assertEqual(asyncio.run(AIService.call_openai("synthetic","synthetic-key")),"mocked")
+            cloud=self.metrics.snapshot()["cloud"]
+            self.assertEqual(cloud["openai"]["attempts"],2)
+            self.assertEqual(cloud["openai"]["unknown_usage_attempts"],1)
+            self.assertIsNone(cloud["estimated_cost_usd"])
+            self.metrics.reset()
+            self.metrics.provider_attempt("openai")
+            self.metrics.provider_result("openai",{"usage":{"prompt_tokens":1000,"completion_tokens":500}})
+            self.assertAlmostEqual(self.metrics.snapshot()["cloud"]["estimated_cost_usd"],.002)
+
+    def test_rejected_upload_status_does_not_store_user_data(self):
+        r=self.client.post("/api/documents/upload",files={"file":("PRIVATE-FILENAME.exe",b"PRIVATE-FILE-BYTES")})
+        self.assertEqual(r.status_code,400)
+        data=self.metrics.snapshot()
+        self.assertEqual(data["counters"]["request_upload_4xx"],1)
+        self.assertNotIn("PRIVATE-",json.dumps(data))

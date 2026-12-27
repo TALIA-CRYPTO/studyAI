@@ -1,6 +1,7 @@
 from typing import Optional
 from fastapi import APIRouter, Query, Depends
 from app.database import get_db
+from app.monitoring import metrics
 from app.security import require_user
 from app.schemas import SearchResponse, SearchResultItem
 from app.services.search import SearchService
@@ -23,15 +24,16 @@ async def search_knowledge(
         return SearchResponse(query="", total_results=0, results=[])
 
     with get_db() as conn:
-        results = await SearchService.search_chunks(
-            conn=conn,
-            query=clean_query,
-            user_id=user_id,
-            document_id=document_id,
-            category=category,
-            top_k=top_k,
-            mode=mode
-        )
+        with metrics.timer("retrieval"):
+            results = await SearchService.search_chunks(
+                conn=conn,
+                query=clean_query,
+                user_id=user_id,
+                document_id=document_id,
+                category=category,
+                top_k=top_k,
+                mode=mode
+            )
 
         formatted_items = [
             SearchResultItem(

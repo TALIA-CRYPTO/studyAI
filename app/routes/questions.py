@@ -2,6 +2,7 @@ import json
 from typing import List
 from fastapi import APIRouter, HTTPException, status, Depends, Query, Path
 from app.database import get_db
+from app.monitoring import metrics
 from app.security import require_user, rate_limit
 from app.providers import resolve_provider
 from app.schemas import (
@@ -27,12 +28,14 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
         provider, api_key = resolve_provider(conn,user_id,payload.provider)
         if provider != "local_simulated":
             rate_limit("cloud:global",60,3600)
-        retrieved_chunks = await SearchService.search_chunks(
-            conn=conn,query=question_text,user_id=user_id,
-            document_id=payload.document_id,category=payload.category,
-            top_k=payload.top_k,mode="hybrid")
+        with metrics.timer("retrieval"):
+            retrieved_chunks = await SearchService.search_chunks(
+                conn=conn,query=question_text,user_id=user_id,
+                document_id=payload.document_id,category=payload.category,
+                top_k=payload.top_k,mode="hybrid")
 
-    result=await AIService.answer_question(question_text,retrieved_chunks,provider,api_key)
+    with metrics.timer("answer_generation"):
+        result=await AIService.answer_question(question_text,retrieved_chunks,provider,api_key)
 
     with get_db() as conn:
         # Revalidate evidence under the write lock: a document may have been
@@ -64,11 +67,15 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
             json.dumps([source.model_dump() for source in sources]),result.model))
         question_id=cursor.lastrowid
         row=conn.execute("SELECT created_at FROM questions WHERE id=? AND user_id=?",(question_id,user_id)).fetchone()
-        return QuestionResponse(
+        response=QuestionResponse(
             id=question_id,question=question_text,answer=answer,sources=sources,
             source_verification_enabled=verification_enabled(),
             confidence=round(max((s.score for s in sources),default=0.0),2),
             model_used=result.model,created_at=str(row["created_at"]))
+    metrics.increment("answers")
+    if not sources:
+        metrics.increment("abstentions")
+    return response
 
 
 @router.get("", response_model=List[QuestionHistoryItem])
