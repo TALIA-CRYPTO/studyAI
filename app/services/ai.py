@@ -7,7 +7,7 @@ from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from app.monitoring import metrics
-from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage
+from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage, multi_enabled, clause_queries, evidence_covers_groups
 
 
 @dataclass(frozen=True)
@@ -158,8 +158,33 @@ The server independently validates every selected quote and constructs the answe
         return result
 
     @classmethod
+    def select_multi_evidence(cls,groups,chunks):
+        """Require evidence for every requested facet. Never assert a missing facet."""
+        candidates=[]
+        for chunk in chunks:
+            for quote in sentences(chunk["content"]):
+                if len(quote)<12 or quote.startswith("#") or looks_like_instruction(quote):
+                    continue
+                candidates.append((chunk,quote,concepts(quote)))
+        selected=[];seen=set()
+        for group in groups:
+            eligible=[Evidence(chunk,quote,coverage(group,words))
+                      for chunk,quote,words in candidates if enough(group,words,.55)]
+            if not eligible:
+                return []
+            best=max(eligible,key=lambda e:(e.relevance,e.chunk["score"],-e.chunk["chunk_id"]))
+            key=(best.chunk["chunk_id"],best.quote)
+            if key not in seen:
+                selected.append(best);seen.add(key)
+        return selected
+
+    @classmethod
     def select_evidence(cls, question, chunks):
         """Conservative lexical evidence gate; hash similarity alone never proves relevance."""
+        if multi_enabled():
+            groups=clause_queries(question)
+            if len(groups)>1:
+                return cls.select_multi_evidence(groups,chunks)
         if semantic_enabled():
             query=query_concepts(question)
             if not query:return []
@@ -267,6 +292,10 @@ The server independently validates every selected quote and constructs the answe
             raw=await (cls.call_gemini(prompt,api_key,cls.SYSTEM_PROMPT) if provider=="gemini"
                        else cls.call_openai(prompt,api_key,cls.SYSTEM_PROMPT))
             selected=cls.validate_cloud_selection(raw,evidence) if raw else None
+            if selected is not None and multi_enabled():
+                groups=clause_queries(question)
+                if len(groups)>1 and not evidence_covers_groups(selected,groups):
+                    selected=None
             if selected is not None:
                 evidence=selected
                 model="Gemini evidence selector" if provider=="gemini" else "OpenAI evidence selector"

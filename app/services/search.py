@@ -5,7 +5,7 @@ from collections import Counter
 from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional
 from app.services.embeddings import EmbeddingService
-from app.services.semantic import semantic_enabled, concepts, query_concepts, coverage
+from app.services.semantic import semantic_enabled, concepts, query_concepts, coverage, multi_enabled, clause_queries, enough
 
 
 class SearchService:
@@ -106,10 +106,13 @@ class SearchService:
         if mode=="hybrid" and semantic_enabled():
             query_words=query_concepts(query)
             if query_words:
+                groups=clause_queries(query) if multi_enabled() else [query_words]
                 ranked=[]
                 for row in rows:
                     content=row["content"]
-                    concept_score=coverage(query_words,concepts(content))
+                    words=concepts(content)
+                    clause_scores=[coverage(group,words) for group in groups]
+                    concept_score=max(clause_scores)
                     if not concept_score:
                         continue
                     lexical_score=cls._calculate_lexical_score(query,content,row["document_title"],row["tags"] or "")
@@ -118,11 +121,25 @@ class SearchService:
                                    "chunk_index":row["chunk_index"],"page_number":row["page_number"],
                                    "document_title":row["document_title"],"category":row["category"],"tags":row["tags"],
                                    "content":content,"score":score,"lexical_score":lexical_score,
-                                   "semantic_score":round(concept_score,4)})
+                                   "semantic_score":round(concept_score,4),"_clause_scores":clause_scores})
                 ranked.sort(key=lambda x:(-x["score"],x["chunk_id"]))
-                for item in ranked[:top_k]:
+                selected=[];seen=set()
+                if len(groups)>1:
+                    # Reserve a candidate for each facet before filling remaining slots.
+                    for i,group in enumerate(groups):
+                        eligible=[r for r in ranked if r["_clause_scores"][i]>=.55]
+                        if not eligible:continue
+                        best=max(eligible,key=lambda r:(r["_clause_scores"][i],r["score"],-r["chunk_id"]))
+                        if best["chunk_id"] not in seen and len(selected)<top_k:
+                            selected.append(best);seen.add(best["chunk_id"])
+                for item in ranked:
+                    if len(selected)>=top_k:break
+                    if item["chunk_id"] not in seen:
+                        selected.append(item);seen.add(item["chunk_id"])
+                for item in selected:
+                    item.pop("_clause_scores",None)
                     item["snippet"]=cls._create_snippet(item["content"],query)
-                return ranked[:top_k]
+                return selected
             return []
 
         # Generate query embedding for semantic comparison

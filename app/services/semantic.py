@@ -157,3 +157,37 @@ def coverage(query,content):
 def enough(query,content,threshold=.6):
     matches=set(query)&set(content)
     return bool(query) and len(matches)>=min(2,len(query)) and len(matches)/len(query)>=threshold
+
+
+def multi_enabled():
+    return semantic_enabled() and os.getenv("STUDYAI_MULTI_DOCUMENT")=="1"
+
+
+def clause_queries(question):
+    """Bounded decomposition of explicit conjunctions, not speculative reasoning."""
+    clean=academic_question(question)
+    # Keep version-comparison questions together for the contradiction policy.
+    if re.search(r"\b(compare|contrast|conflict|contradict|differ)\w*\b",clean,re.I) and re.search(r"\b(current|earlier|older|previous|alternate|alternative|both|versions?|claims?)\b",clean,re.I):
+        return [query_concepts(clean)]
+    parts=re.split(r"\s+(?:and|as well as)\s+|\s*;\s*|\?\s+(?=\w)",clean,flags=re.I)
+    if not 2<=len(parts)<=4:
+        return [query_concepts(clean)]
+    groups=[query_concepts(part) for part in parts]
+    if any(not group for group in groups):
+        return [query_concepts(clean)]
+    # Constructions such as "area and circumference of a circle" share a tail.
+    tail=re.search(r"\b(?:of|for|in)\s+(.+?)[?.!]*$",parts[-1],re.I)
+    if len(groups[0])==1 and tail:
+        qualifiers=query_concepts(tail.group(1))
+        if 1<=len(qualifiers)<=3:
+            groups[0]=list(dict.fromkeys(groups[0]+qualifiers))
+    # For an explicit anaphor, reuse named subjects (not arbitrary source text).
+    anchors=[word for word in re.findall(r"\b[A-Z][\w]{2,}\b",parts[0]) if normalize(word) in groups[0]]
+    for index,part in enumerate(parts[1:],1):
+        if re.search(r"\b(it|its|they|their)\b",part,re.I):
+            groups[index]=list(dict.fromkeys(groups[index]+[w for a in anchors for w in query_concepts(a)]))
+    return groups
+
+
+def evidence_covers_groups(evidence,groups):
+    return all(any(enough(group,concepts(item.quote),.55) for item in evidence) for group in groups)
