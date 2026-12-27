@@ -1,7 +1,9 @@
 import json
 from typing import List
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends, Query
 from app.database import get_db
+from app.security import require_user
+from app.providers import resolve_provider
 from app.schemas import (
     QuestionRequest, QuestionResponse, QuestionHistoryItem, SourceCitation
 )
@@ -12,38 +14,21 @@ router = APIRouter(prefix="/questions", tags=["questions"])
 
 
 @router.post("", response_model=QuestionResponse, status_code=status.HTTP_200_OK)
-async def ask_question(payload: QuestionRequest):
+async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_user)):
     """Answers a question using Retrieval-Augmented Generation (RAG) from stored materials."""
     question_text = payload.question.strip()
     if not question_text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Question cannot be empty.")
 
     with get_db() as conn:
-        # Check if user has stored API keys in settings table
         cursor = conn.cursor()
-        cursor.execute("SELECT value FROM settings WHERE key = ?", ("gemini_api_key",))
-        stored_gemini_key = cursor.fetchone()
-        cursor.execute("SELECT value FROM settings WHERE key = ?", ("openai_api_key",))
-        stored_openai_key = cursor.fetchone()
-
-        api_key = payload.api_key
-        if not api_key:
-            if payload.provider == "gemini" and stored_gemini_key:
-                api_key = stored_gemini_key["value"]
-            elif payload.provider == "openai" and stored_openai_key:
-                api_key = stored_openai_key["value"]
-            elif payload.provider == "auto":
-                if stored_gemini_key and stored_gemini_key["value"]:
-                    api_key = stored_gemini_key["value"]
-                    payload.provider = "gemini"
-                elif stored_openai_key and stored_openai_key["value"]:
-                    api_key = stored_openai_key["value"]
-                    payload.provider = "openai"
+        provider, api_key = resolve_provider(conn, user_id, payload.provider)
 
         # Retrieve top relevant chunks from knowledge base
         retrieved_chunks = await SearchService.search_chunks(
             conn=conn,
             query=question_text,
+            user_id=user_id,
             document_id=payload.document_id,
             category=payload.category,
             top_k=payload.top_k or 4,
@@ -54,7 +39,7 @@ async def ask_question(payload: QuestionRequest):
         answer_text, model_name, confidence = await AIService.answer_question(
             question=question_text,
             retrieved_chunks=retrieved_chunks,
-            provider=payload.provider or "auto",
+            provider=provider,
             api_key=api_key
         )
 
@@ -77,9 +62,9 @@ async def ask_question(payload: QuestionRequest):
         cursor.execute(
             """
             INSERT INTO questions (user_id, question, answer, sources, model_used)
-            VALUES (1, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (question_text, answer_text, sources_json, model_name)
+            (user_id, question_text, answer_text, sources_json, model_name)
         )
         question_id = cursor.lastrowid
 
@@ -99,18 +84,18 @@ async def ask_question(payload: QuestionRequest):
 
 
 @router.get("", response_model=List[QuestionHistoryItem])
-async def list_question_history(limit: int = 50):
+async def list_question_history(limit: int = Query(50,ge=1,le=100), user_id: int = Depends(require_user)):
     """Retrieves previous questions and their answers in reverse chronological order."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
             """
             SELECT id, question, answer, sources, model_used, created_at 
-            FROM questions 
+            FROM questions WHERE user_id = ?
             ORDER BY id DESC 
             LIMIT ?
             """,
-            (limit,)
+            (user_id,limit)
         )
         rows = cursor.fetchall()
 
@@ -138,18 +123,20 @@ async def list_question_history(limit: int = 50):
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_200_OK)
-async def delete_question(question_id: int):
+async def delete_question(question_id: int, user_id: int = Depends(require_user)):
     """Deletes a single question from history."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM questions WHERE id = ?", (question_id,))
+        cursor.execute("DELETE FROM questions WHERE id = ? AND user_id = ?", (question_id,user_id))
+        if cursor.rowcount == 0:
+            raise HTTPException(404,"Question not found")
         return {"message": "Question deleted successfully", "id": question_id}
 
 
 @router.delete("", status_code=status.HTTP_200_OK)
-async def clear_all_questions():
+async def clear_all_questions(user_id: int = Depends(require_user)):
     """Clears all questions from history."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM questions")
+        cursor.execute("DELETE FROM questions WHERE user_id = ?",(user_id,))
         return {"message": "All question history cleared successfully"}

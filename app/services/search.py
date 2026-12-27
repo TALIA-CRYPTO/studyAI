@@ -77,6 +77,7 @@ class SearchService:
         cls,
         conn: sqlite3.Connection,
         query: str,
+        user_id: int,
         document_id: Optional[int] = None,
         category: Optional[str] = None,
         top_k: int = 5,
@@ -96,9 +97,9 @@ class SearchService:
                 d.tags
             FROM document_chunks c
             JOIN documents d ON c.document_id = d.id
-            WHERE 1=1
+            WHERE d.user_id = ?
         """
-        params = []
+        params = [user_id]
 
         if document_id:
             sql += " AND c.document_id = ?"

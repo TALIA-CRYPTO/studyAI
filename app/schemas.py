@@ -1,14 +1,20 @@
-from typing import List, Optional, Any
-from pydantic import BaseModel, Field
+from typing import List, Optional, Any, Literal
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 
 # --- Document Schemas ---
 
 class NoteCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
-    content: str = Field(..., min_length=1)
-    category: Optional[str] = "General"
-    tags: Optional[str] = ""
+    content: str = Field(..., min_length=1, max_length=200_000)
+    category: Optional[str] = Field("General",max_length=100)
+    tags: Optional[str] = Field("",max_length=500)
+
+    @field_validator("title")
+    @classmethod
+    def nonblank_title(cls,v):
+        if not v.strip(): raise ValueError("Title must not be blank")
+        return v.strip()
 
 
 class DocumentChunkOut(BaseModel):
@@ -62,13 +68,16 @@ class SearchResponse(BaseModel):
 
 # --- AI & Question Schemas ---
 
+Provider = Literal["auto","gemini","openai","local_simulated"]
+
+
 class QuestionRequest(BaseModel):
-    question: str = Field(..., min_length=2)
-    document_id: Optional[int] = None
-    category: Optional[str] = None
-    top_k: Optional[int] = 4
-    provider: Optional[str] = "auto"  # "auto", "gemini", "openai", "local_simulated"
-    api_key: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(..., min_length=2, max_length=4000)
+    document_id: Optional[int] = Field(None, ge=1)
+    category: Optional[str] = Field(None,max_length=100)
+    top_k: int = Field(4,ge=1,le=12)
+    provider: Optional[Provider] = None
 
 
 class SourceCitation(BaseModel):
@@ -152,8 +161,5 @@ class DashboardStats(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
-    gemini_api_key: Optional[str] = None
-    openai_api_key: Optional[str] = None
-    default_provider: Optional[str] = "auto"
-    chunk_size: Optional[int] = 500
-    chunk_overlap: Optional[int] = 100
+    model_config = ConfigDict(extra="forbid")
+    default_provider: Provider = "local_simulated"

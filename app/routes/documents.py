@@ -2,8 +2,9 @@ import os
 import json
 import shutil
 from typing import List, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from fastapi import Depends, APIRouter, UploadFile, File, Form, HTTPException, status
 from app.database import get_db, UPLOADS_DIR
+from app.security import require_user
 from app.schemas import (
     DocumentOut, DocumentDetail, DocumentChunkOut, NoteCreate,
     SummaryResponse, FlashcardResponse, QuizResponse
@@ -20,7 +21,8 @@ async def upload_document(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     category: Optional[str] = Form("General"),
-    tags: Optional[str] = Form("")
+    tags: Optional[str] = Form(""),
+    user_id: int = Depends(require_user)
 ):
     """Uploads and processes a document (PDF, TXT, MD)."""
     filename = file.filename or "uploaded_file"
@@ -81,7 +83,7 @@ async def upload_document(
         cursor = conn.cursor()
 
         # Check for duplicate
-        cursor.execute("SELECT id, title FROM documents WHERE content_hash = ?", (content_hash,))
+        cursor.execute("SELECT id, title FROM documents WHERE content_hash = ? AND user_id = ?", (content_hash,user_id))
         existing = cursor.fetchone()
         if existing:
             # We allow it, but we can append (Copy) to title if desired or inform user
@@ -89,10 +91,10 @@ async def upload_document(
 
         cursor.execute(
             """
-            INSERT INTO documents (title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO documents (user_id, title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (doc_title, filename, file_type, category or "General", tags or "", saved_path, char_count, word_count, content_hash)
+            (user_id, doc_title, filename, file_type, category or "General", tags or "", saved_path, char_count, word_count, content_hash)
         )
         doc_id = cursor.lastrowid
 
@@ -108,7 +110,7 @@ async def upload_document(
                 (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
             )
 
-        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
         doc_row = cursor.fetchone()
 
         return DocumentOut(
@@ -126,7 +128,7 @@ async def upload_document(
 
 
 @router.post("/notes", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
-async def create_note(note: NoteCreate):
+async def create_note(note: NoteCreate, user_id: int = Depends(require_user)):
     """Creates and processes a manually entered study note."""
     cleaned_content = DocumentProcessor.clean_text(note.content)
     if not cleaned_content:
@@ -143,10 +145,10 @@ async def create_note(note: NoteCreate):
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT INTO documents (title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO documents (user_id, title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (note.title.strip(), "manual_note.txt", "note", note.category or "General", note.tags or "", "", char_count, word_count, content_hash)
+            (user_id, note.title.strip(), "manual_note.txt", "note", note.category or "General", note.tags or "", "", char_count, word_count, content_hash)
         )
         doc_id = cursor.lastrowid
 
@@ -161,7 +163,7 @@ async def create_note(note: NoteCreate):
                 (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
             )
 
-        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
         doc_row = cursor.fetchone()
 
         return DocumentOut(
@@ -179,7 +181,7 @@ async def create_note(note: NoteCreate):
 
 
 @router.get("", response_model=List[DocumentOut])
-async def list_documents(category: Optional[str] = None):
+async def list_documents(category: Optional[str] = None, user_id: int = Depends(require_user)):
     """Lists all stored documents with their chunk counts."""
     with get_db() as conn:
         cursor = conn.cursor()
@@ -187,10 +189,11 @@ async def list_documents(category: Optional[str] = None):
             SELECT d.*, COUNT(c.id) AS chunk_count 
             FROM documents d
             LEFT JOIN document_chunks c ON d.id = c.document_id
+            WHERE d.user_id = ?
         """
-        params = []
+        params = [user_id]
         if category and category != "All":
-            sql += " WHERE d.category = ?"
+            sql += " AND d.category = ?"
             params.append(category)
 
         sql += " GROUP BY d.id ORDER BY d.id DESC"
@@ -215,11 +218,11 @@ async def list_documents(category: Optional[str] = None):
 
 
 @router.get("/{document_id}", response_model=DocumentDetail)
-async def get_document(document_id: int):
+async def get_document(document_id: int, user_id: int = Depends(require_user)):
     """Retrieves document details and all associated chunks."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM documents WHERE id = ?", (document_id,))
+        cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
         doc_row = cursor.fetchone()
         if not doc_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
@@ -259,11 +262,11 @@ async def get_document(document_id: int):
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_200_OK)
-async def delete_document(document_id: int):
+async def delete_document(document_id: int, user_id: int = Depends(require_user)):
     """Deletes a document, its chunks, and its saved file."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT file_path FROM documents WHERE id = ?", (document_id,))
+        cursor.execute("SELECT file_path FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
@@ -275,16 +278,16 @@ async def delete_document(document_id: int):
             except Exception:
                 pass
 
-        cursor.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+        cursor.execute("DELETE FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
         return {"message": "Document deleted successfully", "document_id": document_id}
 
 
 @router.post("/{document_id}/summarize", response_model=SummaryResponse)
-async def summarize_document(document_id: int):
+async def summarize_document(document_id: int, user_id: int = Depends(require_user)):
     """Generates an executive summary and key points for a document."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT title FROM documents WHERE id = ?", (document_id,))
+        cursor.execute("SELECT title FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
         doc = cursor.fetchone()
         if not doc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
@@ -306,11 +309,11 @@ async def summarize_document(document_id: int):
 
 
 @router.post("/{document_id}/flashcards", response_model=FlashcardResponse)
-async def flashcards_document(document_id: int):
+async def flashcards_document(document_id: int, user_id: int = Depends(require_user)):
     """Generates study flashcards from a document."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT title FROM documents WHERE id = ?", (document_id,))
+        cursor.execute("SELECT title FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
         doc = cursor.fetchone()
         if not doc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
@@ -331,11 +334,11 @@ async def flashcards_document(document_id: int):
 
 
 @router.post("/{document_id}/quiz", response_model=QuizResponse)
-async def quiz_document(document_id: int):
+async def quiz_document(document_id: int, user_id: int = Depends(require_user)):
     """Generates practice quiz questions from a document."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT title FROM documents WHERE id = ?", (document_id,))
+        cursor.execute("SELECT title FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
         doc = cursor.fetchone()
         if not doc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
