@@ -106,3 +106,40 @@ class Phase4BTests(unittest.TestCase):
         self.assertIn("wears away rock and soil",self.ask("What does erosion do?")["answer"])
         self.note("Transactions","Isolation prevents concurrent transactions from interfering. Durability means committed changes survive a crash.")
         self.assertIn("survive a crash",self.ask("What is durability in transactions?")["answer"])
+
+    def test_conflicting_numeric_claims_are_both_cited_and_flagged(self):
+        a=self.note("Measurement A","The synthetic reactor operating temperature is 80 degrees Celsius.")
+        b=self.note("Measurement B","The synthetic reactor operating temperature is 95 degrees Celsius.")
+        with patch.dict(os.environ,{"STUDYAI_CONTRADICTIONS":"1"}):
+            result=self.ask("What is the reactor operating temperature?")
+            self.assertEqual({a,b},{s["document_id"] for s in result["sources"]})
+            self.assertIn("may disagree",result["answer"])
+            self.assertIn("80 degrees Celsius",result["answer"])
+            self.assertIn("95 degrees Celsius",result["answer"])
+            for source in result["sources"]:
+                self.assertEqual(self.client.get(f"/api/questions/{result['id']}/sources/{source['chunk_id']}").status_code,200)
+            self.assertIn("may disagree",self.client.get("/api/questions").json()[0]["answer"])
+
+    def test_explicit_comparison_requires_two_sources(self):
+        self.note("Specification A","The synthetic sensor operating interval is 20 milliseconds.")
+        with patch.dict(os.environ,{"STUDYAI_CONTRADICTIONS":"1","STUDYAI_MULTI_DOCUMENT":"1"}):
+            result=self.ask("Compare the current and older sensor operating intervals.")
+            self.assertEqual(result["sources"],[])
+            self.assertIn("couldn't find enough information",result["answer"])
+
+    def test_complementary_and_equivalent_evidence_not_flagged_as_conflict(self):
+        self.note("Note A","The synthetic sensor operating interval is 20 milliseconds.")
+        self.note("Note B","The synthetic sensor operating interval equals 20 milliseconds.")
+        self.note("Complement","The synthetic sensor reset delay is 40 milliseconds.")
+        with patch.dict(os.environ,{"STUDYAI_CONTRADICTIONS":"1"}):
+            result=self.ask("What is the sensor operating interval?")
+            self.assertNotIn("may disagree",result["answer"])
+            self.assertNotIn("reset delay",result["answer"])
+
+    def test_explicit_version_comparison_preserves_categorical_claims(self):
+        a=self.note("Version A","The current synthetic compiler emits native machine code.")
+        b=self.note("Version B","An older synthetic compiler emits bytecode.")
+        with patch.dict(os.environ,{"STUDYAI_CONTRADICTIONS":"1","STUDYAI_MULTI_DOCUMENT":"1"}):
+            result=self.ask("Compare the current and older compiler output.")
+            self.assertEqual({a,b},{s["document_id"] for s in result["sources"]})
+            self.assertIn("may disagree",result["answer"])
