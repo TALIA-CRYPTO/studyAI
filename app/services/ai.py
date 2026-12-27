@@ -7,7 +7,7 @@ from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from app.monitoring import metrics
-from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage, multi_enabled, clause_queries, clause_parts, evidence_covers_groups
+from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage, multi_enabled, clause_queries, clause_parts, evidence_covers_groups, evidence_refinement_enabled
 from app.services import conflicts, abstention
 
 
@@ -169,12 +169,20 @@ The server independently validates every selected quote and constructs the answe
                     continue
                 candidates.append((chunk,quote,concepts(quote)))
         selected=[];seen=set()
-        for part,group in zip(parts,groups):
+        for index,(part,group) in enumerate(zip(parts,groups)):
             eligible=[Evidence(chunk,quote,coverage(group,words))
                       for chunk,quote,words in candidates if enough(group,words,.55) and abstention.eligible(part,quote)]
             if not eligible:
                 return []
-            best=max(eligible,key=lambda e:(e.relevance,e.chunk["score"],-e.chunk["chunk_id"]))
+            if evidence_refinement_enabled():
+                # When two passages cover this facet equally, prefer one that
+                # supports it distinctly rather than reusing another facet's
+                # statement merely because it mentions the same subject.
+                best=max(eligible,key=lambda e:(e.relevance,
+                    -max((coverage(other,concepts(e.quote)) for i,other in enumerate(groups) if i!=index),default=0),
+                    e.chunk["score"],-e.chunk["chunk_id"]))
+            else:
+                best=max(eligible,key=lambda e:(e.relevance,e.chunk["score"],-e.chunk["chunk_id"]))
             key=(best.chunk["chunk_id"],best.quote)
             if key not in seen:
                 selected.append(best);seen.add(key)
