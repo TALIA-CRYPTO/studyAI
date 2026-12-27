@@ -31,7 +31,8 @@ def run(output):
         count=verify_runtime_lock()
         for name,expected in {"playwright":"1.62.0","pip-audit":"2.10.1"}.items():
             if importlib.metadata.version(name)!=expected:raise ValueError("Development tool pin mismatch")
-        checks["pins"]={"passed":True,"runtime_count":count}
+        dev_count=verify_runtime_lock(ROOT/"requirements-dev.lock.txt")
+        checks["pins"]={"passed":True,"runtime_count":count,"development_count":dev_count}
     except (ValueError,OSError,importlib.metadata.PackageNotFoundError):
         checks["pins"]={"passed":False}
     jobs=[
