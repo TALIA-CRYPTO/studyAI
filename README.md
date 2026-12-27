@@ -89,6 +89,19 @@ Use `STUDYAI_CHROMIUM` to point to an existing compatible Chromium executable if
 python -m tests.evaluate_rag /path/to/studyai_phase1_evaluation.json /path/to/studyai_phase2_evaluation.json
 ```
 
-## Known limitations and next phase
+## Phase 3: correctness and reliability
 
-The offline engine may retrieve irrelevant content, fail to abstain or mislabel definitions. Citation metadata is validated by baseline evaluation but not all returned citations are actually used. Chunk boundary, full-document summarization, quiz quality, history restoration and retrieval improvements belong to Phase 3 or later. No URL ingestion or external retrieval cache is implemented. SQLite and per-process limiters must be reassessed before scaling horizontally.
+- New ingestion uses lossless overlapping character windows, preserves indentation and mathematical Unicode, and stores page/index metadata. Existing embeddings retain the same local hash model, 128 dimensions and cosine metric. Missing, non-finite or malformed vectors cannot contribute semantic scores. No existing data is reindexed or migrated by Phase 3.
+- Hybrid search combines normalized whole-word coverage with cosine similarity. Lexical and semantic modes apply their own thresholds. The evidence selector requires meaningful term coverage, excludes obvious directives, and returns exact excerpts only with their used chunk citations. Insufficient evidence yields an explicit abstention and no citation. The API's legacy `confidence` field and source scores indicate retrieval relevance, **not calibrated correctness**.
+- An optional cloud model selects from eligible excerpts using structured JSON; the server rejects unrecognized IDs, fabricated quotes and malformed responses. A failed cloud call falls back to local extraction. Requests have a 20-second total deadline, three-second connection timeout, ten-second operation timeout, and at most one retry for connection failures or selected transient HTTP statuses; ambiguous read/write failures are not retried.
+- Note and upload duplicate detection is serialized per user; identical normalized text returns HTTP 409. Chunk preparation occurs outside the write transaction. SQLite waits at most three seconds for a lock and returns HTTP 503 with Retry-After when busy. Original files are cleaned only after committed deletion and only if unshared. A crash or cleanup error may leave an orphan file requiring an operator-approved cleanup. Historic answers remain saved, but unavailable or invalid citations are removed from history responses.
+- Summary and quiz select representative excerpts across the document rather than only its first chunks; flashcards retain exact definitions. Quiz distractors are source-derived vocabulary, not asserted facts. Chat restores up to 30 saved question/answer pairs once per page load.
+- Rerun Phase 3 on the identical synthetic question set and report retrieval separately from citations:
+
+```bash
+python -m tests.evaluate_rag /path/to/studyai_phase2_evaluation.json /path/to/studyai_phase3_evaluation.json
+```
+
+## Remaining limitations
+
+The offline engine deliberately extracts rather than fabricating synthesized answers; lexical heuristics may miss paraphrases, ambiguous concepts, multi-hop questions, and nuanced negation. Extractive support does not prove the document itself is true. Scanned PDFs and complex layout/table extraction are unsupported or imperfect. Previously stored chunks retain their original boundaries until an explicitly approved reindex; normalized duplicate hashes still ignore case and whitespace. Historical answers from earlier versions may contain unsupported claims; they are not rewritten. Cloud model availability, actual latency/cost, large-corpus load, crash recovery and multi-process behavior require separate validation. No URL ingestion or external retrieval cache is implemented. SQLite and per-process limiters must be reassessed before scaling horizontally. Phase 4 features require separate approval.
