@@ -1,0 +1,57 @@
+import os,unittest
+from unittest.mock import patch
+from tests.test_phase4c import StudyFeatureTests
+from app import database
+
+class DocumentEditTests(unittest.TestCase):
+    def setUp(self):
+        self.case=StudyFeatureTests()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.alice,self.bob=self.case.alice,self.case.bob
+        p=patch.dict(os.environ,{'STUDYAI_DOCUMENT_EDITING':'1','STUDYAI_SOURCE_VERIFICATION':'1'})
+        p.start();self.addCleanup(p.stop)
+
+    def test_edit_preserves_unchanged_chunks_and_rejects_stale_write(self):
+        content='Chlorophyll is a pigment that absorbs light.\n\n'+'Neutral reference sentence. '*30+'\n\nEnd marker is violet.'
+        doc=self.case.note(content)
+        url=f'/api/documents/{doc}/edit'
+        original=self.alice.get(url)
+        self.assertEqual(original.status_code,200)
+        self.assertEqual(original.json()['content'],content)
+        before=self.alice.get(f'/api/documents/{doc}').json()['chunks']
+        change=self.alice.patch(url,json={'revision':0,'title':'Updated','content':content.replace('End marker is violet.','End marker is amber.')})
+        self.assertEqual(change.status_code,200,change.text)
+        self.assertEqual(change.json()['revision'],1)
+        after=self.alice.get(f'/api/documents/{doc}').json()['chunks']
+        self.assertEqual(before[0]['id'],after[0]['id'])
+        self.assertNotEqual(before[-1]['id'],after[-1]['id'])
+        self.assertEqual(self.alice.patch(url,json={'revision':0,'title':'Stale'}).status_code,409)
+        self.assertEqual(self.bob.get(url).status_code,404)
+        self.assertEqual(self.bob.patch(url,json={'revision':1,'title':'Foreign'}).status_code,404)
+
+    def test_edit_invalidates_citation_and_retains_valid_cards(self):
+        doc=self.case.note('Chlorophyll is a pigment that absorbs light. Stomata are pores for gas exchange.')
+        asked=self.case.ask()
+        card_url=f'/api/reviews/documents/{doc}'
+        self.assertEqual(self.alice.post(card_url).status_code,200)
+        cards=self.case.due()
+        retained=next(x for x in cards if 'Stomata' in x['question'])
+        self.assertEqual(self.alice.post(f"/api/reviews/cards/{retained['id']}/grade",json={'rating':'good','revision':0}).status_code,200)
+        r=self.alice.patch(f'/api/documents/{doc}/edit',json={'revision':0,'content':'Chlorophyll is a different synthetic pigment. Stomata are pores for gas exchange.'})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(self.alice.get(f"/api/reviews/cards/{retained['id']}").json()['revision'],1)
+        self.assertEqual(self.alice.get('/api/reviews/overview').json()['total'],1)
+        self.assertFalse(self.alice.get('/api/questions').json()[0]['sources'])
+        self.assertEqual(self.alice.get(f"/api/questions/{asked['id']}/sources/{asked['sources'][0]['chunk_id']}").status_code,404)
+
+    def test_duplicate_invalid_and_flag_off(self):
+        doc=self.case.note('Example is initial content.')
+        self.case.note('Example is other content.')
+        url=f'/api/documents/{doc}/edit'
+        self.assertEqual(self.alice.patch(url,json={'revision':0,'content':'Example is other content.'}).status_code,409)
+        self.assertEqual(self.alice.patch(url,json={'revision':0,'content':'   '}).status_code,400)
+        self.assertEqual(self.alice.patch(url,json={'revision':0,'user_id':2}).status_code,422)
+        self.assertEqual(self.alice.patch(url,json={'revision':0,'title':'New'},headers={'X-StudyAI-Request':''}).status_code,403)
+        with patch.dict(os.environ,{'STUDYAI_DOCUMENT_EDITING':'0'}):
+            self.assertEqual(self.alice.get(url).status_code,404)
