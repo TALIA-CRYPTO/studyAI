@@ -45,3 +45,34 @@ class OperationsTests(unittest.TestCase):
             with sqlite3.connect(path) as c:
                 c.executescript('CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(parent INTEGER REFERENCES parent(id)); INSERT INTO child VALUES(1);')
             with self.assertRaises(ValueError): operations.verify_database(path)
+
+    def test_abrupt_exit_rolls_back_uncommitted_write(self):
+        import subprocess,sys
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'crash.db'
+            with patch.object(database,'DB_PATH',str(path)):
+                database.init_db()
+                with database.get_db() as c:
+                    c.execute("INSERT INTO questions(question,answer) VALUES('Synthetic committed','Synthetic')")
+            subprocess.run([sys.executable,"-c","import sqlite3,os,sys; c=sqlite3.connect(sys.argv[1]); c.execute('BEGIN IMMEDIATE'); c.execute(\"INSERT INTO questions(question,answer) VALUES('Synthetic uncommitted','Synthetic')\"); os._exit(9)",str(path)],check=False)
+            operations.verify_database(path)
+            with sqlite3.connect(path) as c:
+                self.assertEqual(c.execute('SELECT count(*) FROM questions').fetchone()[0],1)
+
+    def test_concurrent_two_account_api_reads_are_isolated(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tests.test_phase4c import StudyFeatureTests
+        case=StudyFeatureTests()
+        case.setUp()
+        try:
+            case.note('Chlorophyll is an artificial test definition for the first account.')
+            case.note('Chlorophyll is a separate synthetic definition for the second account.',client=case.bob)
+            def request(i):
+                client=case.alice if i%2==0 else case.bob
+                answer=case.ask(client)['answer']
+                self.assertIn('first account' if i%2==0 else 'second account',answer)
+                self.assertNotIn('second account' if i%2==0 else 'first account',answer)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(request,range(12)))
+        finally:
+            case.doCleanups()
