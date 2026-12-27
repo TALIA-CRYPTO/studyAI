@@ -164,18 +164,22 @@ def multi_enabled():
     return semantic_enabled() and os.getenv("STUDYAI_MULTI_DOCUMENT")=="1"
 
 
+def clause_parts(question):
+    clean=academic_question(question)
+    if re.search(r"\b(compare|contrast|conflict|contradict|differ)\w*\b",clean,re.I) and re.search(r"\b(current|earlier|older|previous|alternate|alternative|both|versions?|claims?)\b",clean,re.I):
+        return [clean]
+    parts=re.split(r"\s+(?:and|as well as)\s+|\s*;\s*|\?\s+(?=\w)",clean,flags=re.I)
+    if not 2<=len(parts)<=4 or any(not query_concepts(part) for part in parts):
+        return [clean]
+    return parts
+
+
 def clause_queries(question):
     """Bounded decomposition of explicit conjunctions, not speculative reasoning."""
-    clean=academic_question(question)
-    # Keep version-comparison questions together for the contradiction policy.
-    if re.search(r"\b(compare|contrast|conflict|contradict|differ)\w*\b",clean,re.I) and re.search(r"\b(current|earlier|older|previous|alternate|alternative|both|versions?|claims?)\b",clean,re.I):
-        return [query_concepts(clean)]
-    parts=re.split(r"\s+(?:and|as well as)\s+|\s*;\s*|\?\s+(?=\w)",clean,flags=re.I)
-    if not 2<=len(parts)<=4:
-        return [query_concepts(clean)]
+    parts=clause_parts(question)
     groups=[query_concepts(part) for part in parts]
-    if any(not group for group in groups):
-        return [query_concepts(clean)]
+    if len(groups)==1:
+        return groups
     # Constructions such as "area and circumference of a circle" share a tail.
     tail=re.search(r"\b(?:of|for|in)\s+(.+?)[?.!]*$",parts[-1],re.I)
     if len(groups[0])==1 and tail:

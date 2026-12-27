@@ -7,8 +7,8 @@ from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from app.monitoring import metrics
-from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage, multi_enabled, clause_queries, evidence_covers_groups
-from app.services import conflicts
+from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage, multi_enabled, clause_queries, clause_parts, evidence_covers_groups
+from app.services import conflicts, abstention
 
 
 @dataclass(frozen=True)
@@ -160,7 +160,7 @@ The server independently validates every selected quote and constructs the answe
         return result
 
     @classmethod
-    def select_multi_evidence(cls,groups,chunks):
+    def select_multi_evidence(cls,groups,chunks,parts):
         """Require evidence for every requested facet. Never assert a missing facet."""
         candidates=[]
         for chunk in chunks:
@@ -169,9 +169,9 @@ The server independently validates every selected quote and constructs the answe
                     continue
                 candidates.append((chunk,quote,concepts(quote)))
         selected=[];seen=set()
-        for group in groups:
+        for part,group in zip(parts,groups):
             eligible=[Evidence(chunk,quote,coverage(group,words))
-                      for chunk,quote,words in candidates if enough(group,words,.55)]
+                      for chunk,quote,words in candidates if enough(group,words,.55) and abstention.eligible(part,quote)]
             if not eligible:
                 return []
             best=max(eligible,key=lambda e:(e.relevance,e.chunk["score"],-e.chunk["chunk_id"]))
@@ -186,7 +186,7 @@ The server independently validates every selected quote and constructs the answe
         if multi_enabled():
             groups=clause_queries(question)
             if len(groups)>1:
-                return cls.select_multi_evidence(groups,chunks)
+                return cls.select_multi_evidence(groups,chunks,clause_parts(question))
         if semantic_enabled():
             query=query_concepts(question)
             if not query:return []
@@ -196,7 +196,7 @@ The server independently validates every selected quote and constructs the answe
                     if len(quote)<12 or quote.startswith("#") or looks_like_instruction(quote):
                         continue
                     words=concepts(quote)
-                    if not enough(query,words,.55):continue
+                    if not enough(query,words,.55) or not abstention.eligible(question,quote):continue
                     score=coverage(query,words)
                     candidates.append(Evidence(chunk,quote,score))
             candidates.sort(key=lambda e:(-e.relevance,-e.chunk["score"],e.chunk["chunk_id"],e.quote))
@@ -250,6 +250,7 @@ The server independently validates every selected quote and constructs the answe
         if not conflicts.enabled():
             return evidence,False
         groups=clause_queries(question) if multi_enabled() else [query_concepts(question)]
+        parts=clause_parts(question) if multi_enabled() else [question]
         query=query_concepts(question)
         candidates=[]
         for chunk in chunks:
@@ -257,7 +258,7 @@ The server independently validates every selected quote and constructs the answe
                 if len(quote)<12 or quote.startswith("#") or looks_like_instruction(quote):
                     continue
                 words=concepts(quote)
-                eligible=[g for g in groups if enough(g,words,.55)]
+                eligible=[g for part,g in zip(parts,groups) if enough(g,words,.55) and abstention.eligible(part,quote)]
                 if eligible:
                     candidates.append(Evidence(chunk,quote,max(coverage(g,words) for g in eligible)))
         candidates.sort(key=lambda e:(-e.relevance,-e.chunk["score"],e.chunk["chunk_id"],e.quote))
@@ -328,7 +329,13 @@ The server independently validates every selected quote and constructs the answe
     async def answer_question(cls,question,retrieved_chunks,provider="local_simulated",api_key=None):
         bounded=cls.bound_context(question,retrieved_chunks)
         evidence=cls.select_evidence(question,bounded)
+        groups=clause_queries(question) if multi_enabled() else [query_concepts(question)]
+        parts=clause_parts(question) if multi_enabled() else [question]
+        evidence=abstention.filter_evidence(parts,groups,evidence)
         evidence,conflict=cls.apply_conflict_policy(question,bounded,evidence)
+        evidence=abstention.filter_evidence(parts,groups,evidence)
+        if conflict and len({e.chunk["document_id"] for e in evidence})<2:
+            evidence=[];conflict=False
         if not evidence:
             return AnswerResult(cls.ABSTAIN,"StudyAI Smart Engine",0.0,[])
         model="StudyAI Smart Engine"
@@ -338,6 +345,10 @@ The server independently validates every selected quote and constructs the answe
             raw=await (cls.call_gemini(prompt,api_key,cls.SYSTEM_PROMPT) if provider=="gemini"
                        else cls.call_openai(prompt,api_key,cls.SYSTEM_PROMPT))
             selected=cls.validate_cloud_selection(raw,evidence) if raw else None
+            if selected is not None and abstention.enabled():
+                filtered=abstention.filter_evidence(parts,groups,selected)
+                if filtered!=selected:
+                    selected=None
             if selected is not None and multi_enabled():
                 groups=clause_queries(question)
                 if len(groups)>1 and not evidence_covers_groups(selected,groups):

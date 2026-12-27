@@ -8,7 +8,7 @@ _VERSION=re.compile(r"\b(?:earlier|older|previous|alternate|alternative|outdated
 _EXPLICIT=re.compile(r"\b(?:contradict\w*|conflict\w*|disagree\w*|inconsistent)\b",re.I)
 _COMPARE=re.compile(r"\b(?:compare|contrast|differ\w*)\b",re.I)
 _NEGATIVE=re.compile(r"\b(?:not|never|no|cannot|isn't|aren't|doesn't|don't|can't)\b",re.I)
-_NUMBER=re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?![\w.])")
+_NUMBER=re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?!\w|\.\d)")
 _UNIT=re.compile(r"^\s*(?:°\s*[cf]|degrees?\s+(?:celsius|fahrenheit|kelvin)|milliseconds?|seconds?|minutes?|hours?|days?|years?|met(?:er|re)s?|millimet(?:er|re)s?|centimet(?:er|re)s?|kilograms?|grams?|percent|%|points?|volts?|watts?|joules?)\b",re.I)
 _FRAME={"fictional","synthetic","current","earlier","different","version","report","note","claim","say","specification","worksheet","implementation"}
 
