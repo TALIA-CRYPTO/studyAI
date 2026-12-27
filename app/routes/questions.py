@@ -44,13 +44,14 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
         conn.execute("BEGIN IMMEDIATE")
         evidence=result.evidence
         for item in evidence:
-            row=conn.execute("""SELECT c.content FROM document_chunks c
+            row=conn.execute("""SELECT c.content,c.chunk_index,c.page_number,d.title FROM document_chunks c
                 JOIN documents d ON d.id=c.document_id
                 WHERE c.id=? AND d.user_id=? AND c.document_id=?""",
                 (item.chunk["chunk_id"],user_id,item.chunk["document_id"])).fetchone()
-            if not row or item.quote not in row["content"]:
+            if not row or item.quote not in row["content"] or (item.chunk["chunk_index"],item.chunk["page_number"])!=(row["chunk_index"],row["page_number"]):
                 evidence=[]
                 break
+            item.chunk["document_title"]=row["title"]
         answer=AIService.render_evidence(evidence, result.conflict and bool(evidence))
         unique={}
         for item in evidence:
