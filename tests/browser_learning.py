@@ -110,3 +110,20 @@ class LearningBrowserTests(unittest.TestCase):
             page.locator("#reviewDueBtn").click()
             expect(page.locator("#reviewSession")).to_contain_text("No cards are due")
             self.assertEqual(errors,[])
+
+    def test_note_edit_from_inspection(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ,{"STUDYAI_DOCUMENT_EDITING":"1"}), workspace() as (page,base):
+            r=page.request.post(base+"/api/documents/notes",headers=HEADERS,data={"title":"Editable synthetic note","content":"Chlorophyll is a pigment."})
+            self.assertEqual(r.status,201)
+            doc=r.json()["id"]
+            page.locator('[data-tab="library"]').click()
+            page.locator(f'[data-action="inspect"][data-doc-id="{doc}"]').click()
+            page.locator('#editDocumentBtn').click()
+            expect(page.locator('#editNoteContent')).to_have_value("Chlorophyll is a pigment.")
+            page.locator('#editDocTitle').fill('<img src=x onerror="window.xssExecuted=1">')
+            page.locator('#editNoteContent').fill("Chlorophyll is a revised synthetic pigment.")
+            page.locator('#saveDocumentEdit').click()
+            expect(page.locator('#chunksListContainer')).to_contain_text("revised synthetic pigment")
+            self.assertEqual(page.locator('#chunksModalTitle img').count(),0)
+            self.assertIsNone(page.evaluate("window.xssExecuted"))

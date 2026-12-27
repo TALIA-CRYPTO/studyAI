@@ -41,6 +41,7 @@ class DocumentOut(BaseModel):
 
 
 class DocumentDetail(DocumentOut):
+    editing_enabled: bool = False
     chunks: List[DocumentChunkOut] = []
 
 

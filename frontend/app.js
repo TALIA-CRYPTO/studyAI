@@ -224,9 +224,19 @@ $('#libraryCategoryFilter')?.addEventListener('change', loadLibrary);
 
 // ─── Document Inspection ─────────────────────────────────────────────────────
 
+let inspectedDocumentId = null;
+let documentEdit = null;
+let inspectionSequence = 0;
 async function inspectDocument(docId) {
+  const sequence = ++inspectionSequence;
+  documentEdit = null;
+  $('#documentEditForm').hidden = true;
+  $('#editDocumentBtn').hidden = true;
   try {
     const doc = await apiFetch(`/documents/${docId}`);
+    if (sequence !== inspectionSequence) return;
+    inspectedDocumentId = doc.id;
+    $('#editDocumentBtn').hidden = !doc.editing_enabled;
     $('#chunksModalTitle').textContent = doc.title;
     $('#chunksModalSubtitle').textContent = `${doc.chunk_count || doc.chunks.length} chunks · ${doc.word_count.toLocaleString()} words · ${doc.file_type.toUpperCase()}`;
 
@@ -246,6 +256,54 @@ async function inspectDocument(docId) {
     console.error('Inspect error:', e);
   }
 }
+
+$('#editDocumentBtn').addEventListener('click', async () => {
+  const sequence = inspectionSequence;
+  const id = inspectedDocumentId;
+  try {
+    const doc = await apiFetch(`/documents/${id}/edit`);
+    if (sequence !== inspectionSequence) return;
+    documentEdit = doc;
+    $('#editDocTitle').value = doc.title;
+    $('#editDocCategory').value = doc.category || 'General';
+    $('#editDocTags').value = doc.tags || '';
+    $('#editNoteContent').value = doc.content || '';
+    $('#editNoteField').hidden = !doc.can_edit_content;
+    $('#documentEditHint').textContent = doc.can_edit_content ?
+      'Changing content may invalidate previous citations and remove cards whose answers no longer exist.' :
+      'Only metadata can be edited for this document.';
+    $('#documentEditStatus').textContent = '';
+    $('#documentEditForm').hidden = false;
+    $('#editDocumentBtn').hidden = true;
+    $('#editDocTitle').focus();
+  } catch {}
+});
+$('#cancelDocumentEdit').addEventListener('click', () => {
+  documentEdit = null;
+  $('#documentEditForm').hidden = true;
+  $('#editDocumentBtn').hidden = false;
+});
+$('#documentEditForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const current = documentEdit;
+  if (!current) return;
+  const payload = {revision: current.revision,title: $('#editDocTitle').value,
+    category: $('#editDocCategory').value,tags: $('#editDocTags').value};
+  if (current.can_edit_content && $('#editNoteContent').value !== current.content) payload.content = $('#editNoteContent').value;
+  const button = $('#saveDocumentEdit');
+  button.disabled = true;
+  try {
+    await apiFetch(`/documents/${current.id}/edit`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if (documentEdit === current) {
+      await inspectDocument(current.id);
+      showToast('Document updated');
+    }
+    loadLibrary();
+    loadDashboard();
+  } catch {
+    if (documentEdit === current) $('#documentEditStatus').textContent = 'Could not save. Reopen the document if it has changed.';
+  } finally { button.disabled = false; }
+});
 
 async function summarizeDocument(docId) {
   try {

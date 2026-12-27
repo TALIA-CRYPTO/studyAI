@@ -283,6 +283,7 @@ async def get_document(document_id: int, user_id: int = Depends(require_user)):
             word_count=doc_row["word_count"],
             chunk_count=len(chunks),
             created_at=str(doc_row["created_at"]),
+            editing_enabled=document_editing.enabled(),
             chunks=chunks
         )
 
