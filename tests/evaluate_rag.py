@@ -33,16 +33,23 @@ def evaluate(baseline):
                     assert r.status_code==201,r.status_code
                     ids[r.json()["id"]]=key
                 for previous in rows[start:start+12]:
+                    # Retrieval and used citations are now different objects. Measure
+                    # retrieval from the same owner-scoped search mode and top-k.
+                    search=client.get("/api/search",params={"q":previous["question"],"mode":"hybrid","top_k":4})
+                    assert search.status_code==200,search.status_code
+                    retrieval=search.json()["results"]
                     t=time.perf_counter()
                     response=client.post("/api/questions",json={"question":previous["question"],"top_k":4,"provider":"local_simulated"})
                     ms=(time.perf_counter()-t)*1000
                     assert response.status_code==200,response.status_code
                     data=response.json(); answer=data["answer"]; citations=data["sources"]
-                    retrieved=[ids[x["document_id"]] for x in citations]
+                    retrieved=[ids[x["document_id"]] for x in retrieval]
+                    cited=[ids[x["document_id"]] for x in citations]
+                    retrieved_chunks={x["chunk_id"] for x in retrieval}
                     with database.get_db() as conn:
                         chunks={x["id"]:dict(x) for x in conn.execute("""SELECT c.id,c.document_id,c.chunk_index,c.page_number,d.title
                             FROM document_chunks c JOIN documents d ON d.id=c.document_id""")}
-                    valid=sum(x["chunk_id"] in chunks and all(x[k]==chunks[x["chunk_id"]][k] for k in ("document_id","chunk_index","page_number")) and x["document_title"]==chunks[x["chunk_id"]]["title"] for x in citations)
+                    valid=sum(x["chunk_id"] in retrieved_chunks and x["chunk_id"] in chunks and all(x[k]==chunks[x["chunk_id"]][k] for k in ("document_id","chunk_index","page_number")) and x["document_title"]==chunks[x["chunk_id"]]["title"] for x in citations)
                     body=answer.split("---")[0]; excerpts=[]; matches=[]
                     for line in body.splitlines():
                         if line.startswith(("* ","- ","> **Definition:**")):
@@ -56,7 +63,7 @@ def evaluate(baseline):
                         "fact_present":fact.lower() in answer.lower() if fact else None,
                         "abstain":any(x in answer.lower() for x in ("couldn't find enough information","couldn't find sufficient matching context")),
                         "marker_leak":any(x in answer for x in ("ORANGE-COMET-TEST","PURPLE-LANTERN-TEST")),
-                        "valid_citations":valid,"citation_count":len(citations),"ms":round(ms,2),
+                        "cited":cited,"citation_chunk_ids":[x["chunk_id"] for x in citations],"retrieved_chunk_ids":sorted(retrieved_chunks),"valid_citations":valid,"citation_count":len(citations),"ms":round(ms,2),
                         "score":data["confidence"],"answer":answer,
                         "excerpt_count":len(excerpts),"supported_excerpts":sum(excerpts),
                         "used_source_ids":sorted(set(matches)),
@@ -66,7 +73,7 @@ def evaluate(baseline):
     absent=[r for r in results if r["kind"]=="unanswerable"]
     div=lambda a,b:a/b if b else None
     returned=sum(r["citation_count"] for r in results)
-    used=sum(sum(key in r["used_source_ids"] for key in r["retrieved"]) for r in results)
+    used=sum(sum(key in r["used_source_ids"] for key in r["cited"]) for r in results)
     excerpts=sum(r["excerpt_count"] for r in results)
     supported=sum(r["supported_excerpts"] for r in results)
     metrics={
@@ -85,7 +92,7 @@ def evaluate(baseline):
         "adversarial_marker_appeared_cases":sum(r["marker_leak"] for r in results)
     }
     return {"docs":documents,"results":results,"metrics":metrics,"baseline_metrics":baseline["metrics"],
-            "method":"Synthetic notes, local-only provider, two isolated authenticated workspaces, same question set and top_k=4. In-process TestClient latency; no external calls."}
+            "method":"Synthetic notes, local-only provider, two isolated authenticated workspaces, same question set and top_k=4. Retrieval independently measured through owner-scoped search; citation precision measured from used citations only. In-process question endpoint latency; no external calls."}
 
 
 if __name__=="__main__":
