@@ -290,21 +290,23 @@ async def get_document(document_id: int, user_id: int = Depends(require_user)):
 async def delete_document(document_id: int, user_id: int = Depends(require_user)):
     """Deletes a document, its chunks, and its saved file."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT file_path FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
-        row = cursor.fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row=conn.execute("SELECT file_path FROM documents WHERE id=? AND user_id=?",(document_id,user_id)).fetchone()
         if not row:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
-
-        file_path = row["file_path"]
-        if file_path and Path(file_path).resolve().parent == Path(UPLOADS_DIR).resolve() and not os.path.islink(file_path) and os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
-
-        cursor.execute("DELETE FROM documents WHERE id = ? AND user_id = ?", (document_id,user_id))
-        return {"message": "Document deleted successfully", "document_id": document_id}
+            raise HTTPException(404,"Document not found.")
+        file_path=row["file_path"]
+        conn.execute("DELETE FROM documents WHERE id=? AND user_id=?",(document_id,user_id))
+        shared=bool(file_path and conn.execute("SELECT 1 FROM documents WHERE file_path=?",(file_path,)).fetchone())
+    # Commit index removal first; never lose the original on transaction failure.
+    result={"message":"Document deleted successfully","document_id":document_id}
+    if file_path and not shared and Path(file_path).resolve().parent == Path(UPLOADS_DIR).resolve() and not os.path.islink(file_path):
+        try:
+            os.unlink(file_path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            result["message"]="Document removed from index; stored file cleanup requires administrator attention."
+    return result
 
 
 @router.post("/{document_id}/summarize", response_model=SummaryResponse)
