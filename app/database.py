@@ -14,10 +14,9 @@ os.makedirs(UPLOADS_DIR, mode=0o700, exist_ok=True)
 
 def get_db_connection() -> sqlite3.Connection:
     """Creates and returns a SQLite connection with Row factory enabled."""
-    conn = sqlite3.connect(DB_PATH, timeout=20.0, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, timeout=3.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
     return conn
 
 
@@ -38,6 +37,7 @@ def get_db():
 def init_db():
     """Initializes the SQLite database tables and indexes."""
     with get_db() as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
         cursor = conn.cursor()
 
         # Documents table

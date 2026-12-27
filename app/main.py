@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import json
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -221,6 +222,14 @@ app.add_middleware(SecurityMiddleware)
 async def safe_validation_error(request, exc):
     # Pydantic errors can contain input values including credentials.
     return JSONResponse({"detail":"Invalid request data"}, status_code=422)
+
+
+@app.exception_handler(sqlite3.OperationalError)
+async def safe_database_error(request, exc):
+    code = getattr(exc, "sqlite_errorcode", 0)
+    if code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or str(exc) in ("database is locked", "database table is locked"):
+        return JSONResponse({"detail":"Storage is busy. Try again shortly."}, status_code=503, headers={"Retry-After":"1"})
+    return JSONResponse({"detail":"Storage is temporarily unavailable."}, status_code=500)
 
 
 # Register API routers
