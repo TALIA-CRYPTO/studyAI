@@ -442,8 +442,19 @@ $('#globalSearchInput')?.addEventListener('keydown', (e) => {
 
 // ─── AI Chat (RAG) ──────────────────────────────────────────────────────────
 
+let sendingQuestion = false;
+let loadingHistory = null;
+let historyLoaded = false;
+
 async function sendQuestion(text) {
-  if (!text || !text.trim()) return;
+  if (!text || !text.trim() || sendingQuestion) return;
+  sendingQuestion = true;
+  await loadChatHistory();
+  if (!historyLoaded) {
+    sendingQuestion = false;
+    showToast('Could not load chat history. Please try again.');
+    return;
+  }
   const question = text.trim();
 
   // Add user message to UI
@@ -468,6 +479,8 @@ async function sendQuestion(text) {
   } catch (e) {
     removeTypingIndicator(typingId);
     appendChatMessage('assistant', 'An error occurred while processing your question. Please try again.', [], 'Error', 0);
+  } finally {
+    sendingQuestion = false;
   }
 }
 
@@ -492,9 +505,9 @@ function appendChatMessage(role, text, sources = [], model = '', confidence = 0)
     if (sources && sources.length > 0) {
       const srcBox = document.createElement('div');
       srcBox.className = 'sources-box';
-      srcBox.innerHTML = `<div class="sources-title">Verified Sources</div>` +
+      srcBox.innerHTML = `<div class="sources-title">Cited excerpts</div>` +
         sources.map(s =>
-          `<span class="source-tag-item" data-action="inspect" data-doc-id="${Number(s.document_id)}" title="${escapeHTML(truncate(s.snippet, 200))}">📄 ${escapeHTML(s.document_title)} · P${s.page_number} · ${(s.score * 100).toFixed(0)}%</span>`
+          `<span class="source-tag-item" data-action="inspect" data-doc-id="${Number(s.document_id)}" title="${escapeHTML(truncate(s.snippet, 200))}">📄 ${escapeHTML(s.document_title)} · P${s.page_number} · ${(s.score * 100).toFixed(0)}% relevance</span>`
         ).join('');
       bubble.appendChild(srcBox);
     }
@@ -555,37 +568,42 @@ $('#viewAllQuestionsBtn')?.addEventListener('click', () => switchTab('chat'));
 
 // Chat history
 async function loadChatHistory() {
-  try {
-    const history = await apiFetch('/questions?limit=30');
-    const container = $('#chatMessagesContainer');
-
-    // Only pre-populate if chat is empty
-    if (container.children.length === 0 && history.length > 0) {
-      // Show a welcome message first
-      appendChatMessage('assistant',
-        '### Welcome to StudyAI Chat! 🧠\n\n' +
-        'I\'m your personal AI study assistant. I answer questions based on **your uploaded documents** using Retrieval-Augmented Generation (RAG).\n\n' +
-        '* Upload PDFs, text files, or create notes\n' +
-        '* Ask me any question about your materials\n' +
-        '* I\'ll find relevant sections and cite my sources\n\n' +
-        'Try one of the Quick Prompts above to get started!',
-        [], 'StudyAI', 1.0
-      );
-    }
-  } catch (e) {
-    console.error('Chat history load error:', e);
+  if (historyLoaded) return;
+  if (!loadingHistory) {
+    loadingHistory = (async () => {
+      try {
+        const history = await apiFetch('/questions?limit=30');
+        for (const entry of history.slice().reverse()) {
+          appendChatMessage('user', entry.question);
+          appendChatMessage('assistant', entry.answer, entry.sources, entry.model_used);
+        }
+        if (!history.length) {
+          appendChatMessage('assistant', 'Ask a question about your uploaded study materials. I will cite relevant excerpts or tell you when evidence is insufficient.');
+        }
+        historyLoaded = true;
+      } catch (e) {
+        showToast('Could not load chat history.');
+      } finally {
+        loadingHistory = null;
+      }
+    })();
   }
+  return loadingHistory;
 }
 
 $('#clearChatHistoryBtn')?.addEventListener('click', async () => {
-  if (!confirm('Clear all question history? This cannot be undone.')) return;
+  if (sendingQuestion || loadingHistory || !confirm('Clear all question history? This cannot be undone.')) return;
+  sendingQuestion = true;
   try {
     await apiFetch('/questions', { method: 'DELETE' });
     $('#chatMessagesContainer').innerHTML = '';
     showToast('Chat history cleared');
-    loadChatHistory();
+    historyLoaded = false;
+    await loadChatHistory();
   } catch (e) {
-    console.error('Clear history error:', e);
+    showToast('Could not clear chat history.');
+  } finally {
+    sendingQuestion = false;
   }
 });
 
