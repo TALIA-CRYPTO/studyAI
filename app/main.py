@@ -203,7 +203,11 @@ Relational databases guarantee reliability through ACID properties:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Initialize database schema and initial seed data
+    # Optional strict production preflight before creating or migrating the database.
+    if os.getenv("STUDYAI_PRODUCTION_PREFLIGHT") == "1":
+        from app.database import DATA_DIR
+        from app.services.operations import preflight
+        preflight(DATA_DIR)
     init_db()
     # Sample seeding is disabled for multi-user operation.
     task=asyncio.create_task(periodic_metrics()) if monitoring_enabled() else None
