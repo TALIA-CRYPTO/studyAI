@@ -1,15 +1,16 @@
 import json
 from typing import List
-from fastapi import APIRouter, HTTPException, status, Depends, Query
+from fastapi import APIRouter, HTTPException, status, Depends, Query, Path
 from app.database import get_db
 from app.security import require_user, rate_limit
 from app.providers import resolve_provider
 from app.schemas import (
-    QuestionRequest, QuestionResponse, QuestionHistoryItem, SourceCitation
+    QuestionRequest, QuestionResponse, QuestionHistoryItem, SourceCitation, SourceVerification
 )
 from app.services.search import SearchService
 from app.services.ai import AIService
 from app.services.history import current_sources
+from app.services.source_verification import enabled as verification_enabled, verify_source, unavailable
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -65,6 +66,7 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
         row=conn.execute("SELECT created_at FROM questions WHERE id=? AND user_id=?",(question_id,user_id)).fetchone()
         return QuestionResponse(
             id=question_id,question=question_text,answer=answer,sources=sources,
+            source_verification_enabled=verification_enabled(),
             confidence=round(max((s.score for s in sources),default=0.0),2),
             model_used=result.model,created_at=str(row["created_at"]))
 
@@ -94,11 +96,24 @@ async def list_question_history(limit: int = Query(50,ge=1,le=100), user_id: int
                 question=r["question"],
                 answer=r["answer"],
                 sources=sources,
+                source_verification_enabled=verification_enabled(),
                 model_used=r["model_used"] or "StudyAI Engine",
                 created_at=str(r["created_at"])
             ))
 
         return history
+
+
+@router.get("/{question_id}/sources/{chunk_id}", response_model=SourceVerification)
+def inspect_source(question_id: int = Path(...,ge=1,le=2**63-1),
+                   chunk_id: int = Path(...,ge=1,le=2**63-1),
+                   user_id: int = Depends(require_user)):
+    if not verification_enabled():
+        raise unavailable()
+    with get_db() as conn:
+        # One read snapshot covers the history record and its source.
+        conn.execute("BEGIN")
+        return verify_source(conn,user_id,question_id,chunk_id)
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_200_OK)

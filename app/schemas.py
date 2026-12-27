@@ -90,12 +90,30 @@ class SourceCitation(BaseModel):
     snippet: str
 
 
+class EvidencePassage(BaseModel):
+    before: str
+    quote: str
+    after: str
+    before_truncated: bool
+    after_truncated: bool
+
+
+class SourceVerification(BaseModel):
+    document_id: int
+    document_title: str
+    chunk_id: int
+    chunk_index: int
+    page_number: int
+    passages: List[EvidencePassage]
+
+
 class QuestionResponse(BaseModel):
     id: Optional[int] = None
     question: str
     answer: str
     sources: List[SourceCitation]
     confidence: float
+    source_verification_enabled: bool = False
     model_used: str
     created_at: Optional[str] = None
 
@@ -107,6 +125,7 @@ class QuestionHistoryItem(BaseModel):
     sources: List[SourceCitation]
     model_used: str
     created_at: str
+    source_verification_enabled: bool = False
 
 
 # --- Study Tools Schemas ---
