@@ -24,3 +24,13 @@ class EvidenceRefinementTests(unittest.TestCase):
     def test_flag_off_leaves_prior_semantics(self):
         with patch.dict(os.environ,{'STUDYAI_EVIDENCE_REFINEMENT':'0'}):
             self.assertNotIn('equation',concepts('Power equals voltage multiplied by current.'))
+
+    def test_multi_facet_tie_prefers_independently_relevant_passage(self):
+        from app.services.semantic import clause_queries,clause_parts
+        question="Give Lira cylinder volume and formula for mass."
+        chunks=[
+            {"chunk_id":1,"document_id":1,"score":.8,"content":"The Lira cylinder volume is 5 litres."},
+            {"chunk_id":2,"document_id":2,"score":.99,"content":"The Lira cylinder mass equals density multiplied by volume."},
+        ]
+        selected=AIService.select_multi_evidence(clause_queries(question),chunks,clause_parts(question))
+        self.assertEqual([e.chunk["chunk_id"] for e in selected],[1,2])
