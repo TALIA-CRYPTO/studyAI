@@ -83,17 +83,17 @@ def metrics(rows):
             "p95_latency_ms":round(timings[math.ceil(.95*len(timings))-1],3) if timings else None}
 
 
-def evaluate():
+def evaluate(topics=TOPICS, case_factory=cases_for):
     results=[]; isolation_checks=[]
     with tempfile.TemporaryDirectory() as tmp, patch.object(database,"DB_PATH",str(Path(tmp)/"benchmark.db")), patch.dict(os.environ,{"STUDYAI_ENABLE_CLOUD":"0"}):
         database.init_db()
-        for index,topic in enumerate(TOPICS):
+        for index,topic in enumerate(topics):
             # Distinct synthetic client IP/account per topic; real application limits remain active.
             with TestClient(app,base_url="https://testserver",headers={"X-StudyAI-Request":"1"},client=(f"192.0.2.{index+1}",50000)) as owner, TestClient(app,base_url="https://testserver",headers={"X-StudyAI-Request":"1"},client=(f"198.51.100.{index+1}",50000)) as foreign:
                 for client,username in ((owner,f"benchmark{index}"),(foreign,f"otherbench{index}")):
                     reg=client.post("/api/auth/register",json={"username":username,"password":"synthetic-evaluation-password"})
                     assert reg.status_code==201,(topic.key,reg.status_code)
-                docs=corpus(topic,large=index==len(TOPICS)-1)
+                docs=corpus(topic,large=index==len(topics)-1)
                 ids={}
                 for key,content in docs.items():
                     res=owner.post("/api/documents/notes",json={"title":f"{topic.key} {key}","content":content})
@@ -110,7 +110,7 @@ def evaluate():
                 with database.get_db() as conn:
                     chunks={r["chunk_id"]:dict(r) for doc in ids for r in conn.execute("""SELECT c.id AS chunk_id,c.document_id,c.chunk_index,c.page_number,c.content,d.title AS document_title
                         FROM document_chunks c JOIN documents d ON c.document_id=d.id WHERE c.document_id=?""",(doc,))}
-                for case in cases_for(topic,index):
+                for case in case_factory(topic,index):
                     retrieval=owner.get("/api/search",params={"q":case["question"],"mode":"hybrid","top_k":4})
                     assert retrieval.status_code==200,(case["id"],"search",retrieval.status_code)
                     t=time.perf_counter()
