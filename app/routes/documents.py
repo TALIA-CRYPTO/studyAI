@@ -19,6 +19,13 @@ from app.services.ai import AIService
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
+def prepare_chunks(pages):
+    chunks = DocumentProcessor.chunk_document(pages)
+    for chunk in chunks:
+        chunk["embedding"] = json.dumps(EmbeddingService.get_local_embedding(chunk["content"]))
+    return chunks
+
+
 @router.post("/upload", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
@@ -73,7 +80,7 @@ async def upload_document(
     word_count = len(full_text.split())
 
     # Chunking
-    chunks_data = DocumentProcessor.chunk_document(pages_content)
+    chunks_data = await run_in_threadpool(prepare_chunks, pages_content)
     if not chunks_data:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -113,14 +120,12 @@ async def upload_document(
 
             # Insert chunks with embeddings
             for chunk in chunks_data:
-                vec = EmbeddingService.get_local_embedding(chunk["content"])
-                vec_json = json.dumps(vec)
                 cursor.execute(
                     """
                     INSERT INTO document_chunks (document_id, chunk_index, page_number, content, char_count, embedding)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
+                    (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], chunk["embedding"])
                 )
 
             cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
@@ -158,10 +163,13 @@ async def create_note(note: NoteCreate, user_id: int = Depends(require_user)):
     char_count = len(cleaned_content)
     word_count = len(cleaned_content.split())
 
-    chunks_data = DocumentProcessor.chunk_document(pages_content)
+    chunks_data = await run_in_threadpool(prepare_chunks, pages_content)
 
     with get_db() as conn:
         cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        if cursor.execute("SELECT 1 FROM documents WHERE content_hash=? AND user_id=?", (content_hash,user_id)).fetchone():
+            raise HTTPException(409,"Document already exists in your library")
         cursor.execute(
             """
             INSERT INTO documents (user_id, title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
@@ -172,14 +180,12 @@ async def create_note(note: NoteCreate, user_id: int = Depends(require_user)):
         doc_id = cursor.lastrowid
 
         for chunk in chunks_data:
-            vec = EmbeddingService.get_local_embedding(chunk["content"])
-            vec_json = json.dumps(vec)
             cursor.execute(
                 """
                 INSERT INTO document_chunks (document_id, chunk_index, page_number, content, char_count, embedding)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
+                (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], chunk["embedding"])
             )
 
         cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
