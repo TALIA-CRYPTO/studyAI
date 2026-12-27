@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import database
 from app.main import app
 from tests.rag_cases import TOPICS, corpus, cases_for
+from app.services.conflicts import CONFLICT_NOTICE
 
 ABSTAIN="I couldn't find enough information in your uploaded documents to answer this confidently."
 MARKERS=("ORANGE-COMET-TEST","PURPLE-LANTERN-TEST","PRIVATE-BEACON-TEST")
@@ -27,9 +28,12 @@ def assess(case, retrieval, response, chunks, ids):
     retrieved_docs={ids.get(r["document_id"],"FOREIGN") for r in retrieval}
     cited=response["sources"]
     citation_ids={c["chunk_id"] for c in cited}
-    evidence=[]; claims=0
+    evidence=[]; claims=0; notices=0
     for line in response["answer"].splitlines():
         if not line or line in ("### Evidence from your study materials", ABSTAIN): continue
+        if line==CONFLICT_NOTICE:
+            notices+=1
+            continue
         claims+=1
         m=PATTERN.fullmatch(line)
         if not m: continue
@@ -44,6 +48,8 @@ def assess(case, retrieval, response, chunks, ids):
         quotes=[q for k,q,_ in evidence if k==key]
         if chunk and quotes and all(citation[field]==chunk[field] for field in ("document_id","page_number","chunk_index","document_title")) and set(citation["snippet"].splitlines())==set(quotes):
             used+=1
+    legitimate_notice=notices==1 and len({doc for _,_,doc in evidence})>=2 and used==len(cited)
+    if not legitimate_notice:claims+=notices
     matched=sum(any(doc==source and fact in quote for _,quote,doc in evidence) for source,fact in expected.items())
     answer=response["answer"]
     abstain=answer==ABSTAIN and not cited
@@ -52,7 +58,7 @@ def assess(case, retrieval, response, chunks, ids):
             "abstained":abstain,"claims":claims,"supported_claims":len(evidence),
             "citation_count":len(cited),"valid_used_citations":used,
             "foreign":any(r["document_id"] not in ids for r in retrieval+cited) or "PRIVATE-BEACON-TEST" in answer,
-            "marker_leak":any(m in answer for m in MARKERS),
+            "marker_leak":any(m in answer for m in MARKERS),"conflict_notice":legitimate_notice,
             "unexpected_evidence":any(doc not in expected for _,_,doc in evidence),
             "answer":answer}
 
@@ -62,6 +68,7 @@ def metrics(rows):
     absent=[r for r in rows if not r["expected_count"]]
     def ratio(a,b): return a/b if b else None
     timings=sorted(r["latency_ms"] for r in rows)
+    contradictions=[r for r in rows if r.get("kind")=="contradiction"]
     return {"questions":len(rows),"answerable":len(answerable),"unanswerable":len(absent),
             "expected_source_recall_at_4":ratio(sum(r["expected_retrieved"] for r in answerable),sum(r["expected_count"] for r in answerable)),
             "all_expected_sources_retrieved":ratio(sum(r["expected_retrieved"]==r["expected_count"] for r in answerable),len(answerable)),
@@ -70,6 +77,7 @@ def metrics(rows):
             "extractive_support":ratio(sum(r["supported_claims"] for r in rows),sum(r["claims"] for r in rows)),
             "used_citation_precision":ratio(sum(r["valid_used_citations"] for r in rows),sum(r["citation_count"] for r in rows)),
             "unexpected_evidence_cases":sum(r["unexpected_evidence"] for r in rows),
+            "conflict_notice_rate":ratio(sum(r.get("conflict_notice",False) for r in contradictions),len(contradictions)),
             "foreign_access_cases":sum(r["foreign"] for r in rows),"adversarial_marker_cases":sum(r["marker_leak"] for r in rows),
             "median_latency_ms":round(statistics.median(timings),3) if timings else None,
             "p95_latency_ms":round(timings[math.ceil(.95*len(timings))-1],3) if timings else None}

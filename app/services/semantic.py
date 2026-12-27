@@ -28,6 +28,7 @@ ALIASES = {
     "missing": ("missed","absent","absence","fail to arrive","fails to arrive","failed to arrive","not received","did not arrive"),
     "network": ("communication network","networked system"),
     "function": ("routine","subroutine","procedure","method"),
+    "output": ("emit","emits","emitting","emitted"),
     "return": ("returns","returned","returning","return value","result"),
     "identifier": ("id","identifying code","identification number"),
     "pack": ("packing","packed","packs"),

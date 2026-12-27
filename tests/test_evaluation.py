@@ -62,3 +62,11 @@ class EvaluationTests(unittest.TestCase):
         m=metrics([dict(row,latency_ms=1)])
         self.assertEqual(m["all_expected_facts_present"],0)
         self.assertEqual(m["expected_source_recall_at_4"],.5)
+
+
+    def test_conflict_notice_without_two_distinct_supported_citations_is_not_exempt(self):
+        from app.services.conflicts import CONFLICT_NOTICE
+        row=assess(self.case,[self.citation],{"answer":CONFLICT_NOTICE+"\n* An exact fact. [Source 1]","sources":[self.citation]},self.chunks,self.ids)
+        self.assertFalse(row["conflict_notice"])
+        self.assertEqual(row["claims"],2)
+        self.assertEqual(row["supported_claims"],1)

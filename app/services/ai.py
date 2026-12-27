@@ -8,6 +8,7 @@ from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from app.monitoring import metrics
 from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, coverage, multi_enabled, clause_queries, evidence_covers_groups
+from app.services import conflicts
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class AnswerResult:
     model: str
     relevance: float
     evidence: List[Evidence]
+    conflict: bool = False
 
 
 class AIService:
@@ -244,10 +246,53 @@ The server independently validates every selected quote and constructs the answe
         return selected
 
     @classmethod
-    def render_evidence(cls, evidence):
+    def apply_conflict_policy(cls,question,chunks,evidence):
+        if not conflicts.enabled():
+            return evidence,False
+        groups=clause_queries(question) if multi_enabled() else [query_concepts(question)]
+        query=query_concepts(question)
+        candidates=[]
+        for chunk in chunks:
+            for quote in sentences(chunk["content"]):
+                if len(quote)<12 or quote.startswith("#") or looks_like_instruction(quote):
+                    continue
+                words=concepts(quote)
+                eligible=[g for g in groups if enough(g,words,.55)]
+                if eligible:
+                    candidates.append(Evidence(chunk,quote,max(coverage(g,words) for g in eligible)))
+        candidates.sort(key=lambda e:(-e.relevance,-e.chunk["score"],e.chunk["chunk_id"],e.quote))
+        # Explicit source/version comparisons require two distinct owned sources.
+        if len(groups)==1 and conflicts.explicit_comparison(academic_question(question)):
+            for i,left in enumerate(candidates):
+                for right in candidates[i+1:]:
+                    if left.chunk["document_id"]!=right.chunk["document_id"] and conflicts.same_subject(left.quote,right.quote,query):
+                        return [left,right],True
+            return [],False
+        if not evidence:
+            return [],False
+        # Only add a conflicting alternative for the same requested facet; do not
+        # confuse complementary facts about a common broad subject with a conflict.
+        selected=list(evidence);found=False
+        for left in evidence:
+            for right in candidates:
+                if left.chunk["document_id"]==right.chunk["document_id"]:continue
+                for group in groups:
+                    if (enough(group,concepts(left.quote),.55) and enough(group,concepts(right.quote),.55)
+                            and conflicts.potential_conflict(left.quote,right.quote,group)):
+                        if right in selected:
+                            found=True
+                        elif len(selected)<4:
+                            selected.append(right);found=True
+                        break
+        return selected,found
+
+    @classmethod
+    def render_evidence(cls, evidence, conflict=False):
         if not evidence:
             return cls.ABSTAIN
         lines=["### Evidence from your study materials",""]
+        if conflict:
+            lines.extend([conflicts.CONFLICT_NOTICE,""])
         for item in evidence:
             lines.append(f'* {item.quote} [Source {item.chunk["chunk_id"]}]')
         return "\n".join(lines)
@@ -283,6 +328,7 @@ The server independently validates every selected quote and constructs the answe
     async def answer_question(cls,question,retrieved_chunks,provider="local_simulated",api_key=None):
         bounded=cls.bound_context(question,retrieved_chunks)
         evidence=cls.select_evidence(question,bounded)
+        evidence,conflict=cls.apply_conflict_policy(question,bounded,evidence)
         if not evidence:
             return AnswerResult(cls.ABSTAIN,"StudyAI Smart Engine",0.0,[])
         model="StudyAI Smart Engine"
@@ -296,6 +342,8 @@ The server independently validates every selected quote and constructs the answe
                 groups=clause_queries(question)
                 if len(groups)>1 and not evidence_covers_groups(selected,groups):
                     selected=None
+            if selected is not None and conflict and set((e.chunk["chunk_id"],e.quote) for e in selected)!=set((e.chunk["chunk_id"],e.quote) for e in evidence):
+                selected=None
             if selected is not None:
                 evidence=selected
                 model="Gemini evidence selector" if provider=="gemini" else "OpenAI evidence selector"
@@ -303,7 +351,7 @@ The server independently validates every selected quote and constructs the answe
                 metrics.increment("cloud_fallback")
                 model="StudyAI Smart Engine (cloud response unavailable or invalid)"
         relevance=round(max((e.chunk["score"] for e in evidence),default=0.0),2)
-        return AnswerResult(cls.render_evidence(evidence),model,relevance,evidence)
+        return AnswerResult(cls.render_evidence(evidence,conflict),model,relevance,evidence,conflict)
 
     @staticmethod
     def study_sentences(chunks):

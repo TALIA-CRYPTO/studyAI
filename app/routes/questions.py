@@ -50,7 +50,7 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
             if not row or item.quote not in row["content"]:
                 evidence=[]
                 break
-        answer=AIService.render_evidence(evidence)
+        answer=AIService.render_evidence(evidence, result.conflict and bool(evidence))
         unique={}
         for item in evidence:
             c=item.chunk
