@@ -262,6 +262,14 @@ The server independently validates every selected quote and constructs the answe
                 if eligible:
                     candidates.append(Evidence(chunk,quote,max(coverage(g,words) for g in eligible)))
         candidates.sort(key=lambda e:(-e.relevance,-e.chunk["score"],e.chunk["chunk_id"],e.quote))
+        # Cap pairwise work and repeated passages from one document.
+        bounded=[];counts={}
+        for item in candidates:
+            key=item.chunk["document_id"]
+            if counts.get(key,0)>=8:continue
+            bounded.append(item);counts[key]=counts.get(key,0)+1
+            if len(bounded)>=48:break
+        candidates=bounded
         # Explicit source/version comparisons require two distinct owned sources.
         if len(groups)==1 and conflicts.explicit_comparison(academic_question(question)):
             for i,left in enumerate(candidates):

@@ -15,7 +15,7 @@ ALIASES = {
     "area": ("space enclosed","surface enclosed","enclosed space","surface area"),
     "circle": ("round disk","circular disk","circular region"),
     "volume": ("space occupied","cubic capacity"),
-    "velocity": ("speed","rate of motion"),
+    "velocity": ("velocity vector",),
     "acceleration": ("rate of change of velocity","change in velocity per unit time"),
     "momentum": ("quantity of motion",),
     "gravity": ("gravitational pull","gravitational force"),
@@ -46,8 +46,8 @@ ALIASES = {
     "database": ("data store","datastore"),
     "pollen": ("reproductive grain","reproductive grains","pollen grain","pollen grains"),
     "dispersal": ("disperse","dispersed","dispersing","dispersion","release","released","releasing","distribution"),
-    "dawn": ("daybreak","sunrise","early morning"),
-    "dusk": ("twilight","sunset","evening"),
+    "dawn": ("daybreak",),
+    "dusk": ("evening twilight",),
     "midday": ("noon","mid day"),
     "waterconservation": ("conserve water","conserves water","conserving water","water conservation","prevent moisture loss","prevent water loss","reduce water loss","retain moisture"),
     "water": ("moisture",),
@@ -83,7 +83,7 @@ ALIASES = {
     "example": ("illustration","instance"),
     "amount": ("quantity","total amount"),
     "cause": ("causes","caused","because of","reason"),
-    "require": ("requires","required","requirements","needed","needs"),
+    "require": ("requires","required","requirements","needed","needs","must","mandatory"),
     "name": ("named","naming","called","label","labelled","labeled","labels"),
     "methodology": ("method of investigation","research method"),
     "proof": ("demonstration","mathematical proof"),
@@ -129,7 +129,13 @@ def semantic_enabled():
     return os.getenv("STUDYAI_SEMANTIC_RETRIEVAL")=="1"
 
 
-def concepts(text):
+# Broad context words are weaker than specific properties, not discarded.
+_WEAK=frozenset({"system","send","receive","occur","specy","item","thing","kind","type","value","measure"})
+_HYPERNYMS={"color":frozenset("red orange yellow green blue violet purple black white brown pink grey gray".split()),
+            "container":frozenset("bottle jar flask beaker vial box canister".split())}
+
+
+def concepts(text,expand=True):
     words=[normalize(word) for word in _WORDS.findall(text.casefold())]
     output=[]
     i=0
@@ -143,21 +149,26 @@ def concepts(text):
         if word not in STOP and word not in _NORMALIZED_STOP:
             output.append(word)
         i=end
+    if expand:
+        originals=set(output)
+        output.extend(parent for parent,children in _HYPERNYMS.items() if originals&children and parent not in originals)
     return output
 
 
 def query_concepts(question):
-    return list(dict.fromkeys(word for word in concepts(academic_question(question)) if word not in QUERY_FILLER and word not in _NORMALIZED_FILLER))
+    return list(dict.fromkeys(word for word in concepts(academic_question(question),expand=False) if word not in QUERY_FILLER and word not in _NORMALIZED_FILLER))
 
 
 def coverage(query,content):
     if not query:return 0.0
-    return len(set(query)&set(content))/len(query)
+    available=set(content)
+    weights={word:(.35 if len(query)>2 and word in _WEAK else 1.0) for word in query}
+    return sum(weight for word,weight in weights.items() if word in available)/sum(weights.values())
 
 
 def enough(query,content,threshold=.6):
     matches=set(query)&set(content)
-    return bool(query) and len(matches)>=min(2,len(query)) and len(matches)/len(query)>=threshold
+    return bool(query) and len(matches)>=min(2,len(query)) and coverage(query,content)>=threshold
 
 
 def multi_enabled():

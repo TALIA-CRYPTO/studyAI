@@ -59,7 +59,7 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
                     document_id=c["document_id"],document_title=c["document_title"],
                     chunk_id=c["chunk_id"],chunk_index=c["chunk_index"],
                     page_number=c["page_number"],score=c["score"],snippet=item.quote)
-            elif item.quote not in unique[c["chunk_id"]].snippet:
+            elif item.quote not in unique[c["chunk_id"]].snippet.splitlines():
                 unique[c["chunk_id"]].snippet += "\n"+item.quote
         sources=list(unique.values())
         cursor=conn.execute("""INSERT INTO questions(user_id,question,answer,sources,model_used)

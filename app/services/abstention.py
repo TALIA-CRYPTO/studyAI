@@ -31,6 +31,8 @@ def requested_units(question):
         pattern=re.compile(r"\b(?:in|measured\s+in|expressed\s+in|how\s+many|how\s+much)\s+(?:"+unit+r")(?!\w)",re.I)
         match=pattern.search(question)
         if match:
+            # Lowercase "in a ..." is normally an article, not amperes.
+            if match.group(0).split()[-1]=="a":continue
             found.append((unit,match))
     return found
 
