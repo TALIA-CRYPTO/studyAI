@@ -1,7 +1,7 @@
 """Conservative answerability guards for explicit measurements, entities and polarity."""
 import os
 import re
-from app.services.semantic import semantic_enabled, concepts, query_concepts, enough
+from app.services.semantic import semantic_enabled, concepts, query_concepts, enough, evidence_refinement_enabled, explicit_formula
 from app.services.text_relevance import academic_question
 
 # Unit spellings are equivalent only within a group. No arithmetic/unit conversion.
@@ -53,6 +53,12 @@ def eligible(question,quote):
     if not enabled():return True
     clean=academic_question(question)
     words=set(concepts(quote))
+    if evidence_refinement_enabled() and "equation" in query_concepts(clean):
+        # The requested property must also occur in the formula, not just a
+        # mathematical relation for some other attribute.
+        subject=set(query_concepts(clean))-{"equation"}
+        if not explicit_formula(quote) or not subject or not subject<=words:
+            return False
     if not named_anchors(clean)<=words:
         return False
     if _NEGATIVE.search(clean) and not _NEGATIVE.search(quote):

@@ -135,6 +135,20 @@ _HYPERNYMS={"color":frozenset("red orange yellow green blue violet purple black 
             "container":frozenset("bottle jar flask beaker vial box canister".split())}
 
 
+def evidence_refinement_enabled():
+    return semantic_enabled() and os.getenv("STUDYAI_EVIDENCE_REFINEMENT")=="1"
+
+
+# An explicit equality with an arithmetic operation is stronger evidence of a
+# formula than merely mentioning the word "formula". These are content-only cues.
+_ARITHMETIC = re.compile(r"(?:\b(?:equals?|is equal to)\b|=)[^\n.!?]{1,160}?(?:\b(?:multiplied by|divided by|plus|minus|times|squared|cubed)\b|[×÷*/+²³])",re.I)
+_PRODUCT = re.compile(r"\b(?:multiplied by|product of)\b|[×*]",re.I)
+
+
+def explicit_formula(text):
+    return bool(_ARITHMETIC.search(text)) and not bool(re.search(r"\b(?:not|never|incorrectly)\b",text,re.I))
+
+
 def concepts(text,expand=True):
     words=[normalize(word) for word in _WORDS.findall(text.casefold())]
     output=[]
@@ -150,6 +164,9 @@ def concepts(text,expand=True):
             output.append(word)
         i=end
     if expand:
+        if evidence_refinement_enabled() and explicit_formula(text):
+            output.append("equation")
+            if _PRODUCT.search(text):output.append("product")
         originals=set(output)
         output.extend(parent for parent,children in _HYPERNYMS.items() if originals&children and parent not in originals)
     return output
