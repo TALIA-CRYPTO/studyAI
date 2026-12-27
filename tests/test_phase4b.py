@@ -175,3 +175,32 @@ class Phase4BTests(unittest.TestCase):
         with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1","STUDYAI_MULTI_DOCUMENT":"1"}):
             result=self.ask("What is the Prism beam length in centimetres and what is its mass in kilograms?")
             self.assertEqual(result["sources"],[])
+
+    def test_speed_does_not_prove_velocity_vector(self):
+        self.note("Motion","The synthetic car speed is 12 metres per second.")
+        with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1"}):
+            self.assertFalse(self.ask("What is the car velocity?")["sources"])
+
+    def test_requirements_match_explicit_obligation_in_multifacet_question(self):
+        a=self.note("Sampling","The synthetic instrument sampling interval is 10 seconds.")
+        b=self.note("Storage","The synthetic instrument must be stored in a dry enclosure.")
+        with patch.dict(os.environ,{"STUDYAI_MULTI_DOCUMENT":"1","STUDYAI_STRICT_ABSTENTION":"1"}):
+            result=self.ask("Give the instrument sampling interval and storage requirements.")
+            self.assertEqual({a,b},{s["document_id"] for s in result["sources"]})
+
+    def test_cloud_cannot_remove_conflicting_evidence_or_bypass_abstention(self):
+        import asyncio
+        import json
+        from unittest.mock import AsyncMock
+        from app.services.ai import AIService
+        facts=["The synthetic motor operating temperature is 40 degrees Celsius.","The synthetic motor operating temperature is 65 degrees Celsius."]
+        chunks=[{"chunk_id":i+1,"document_id":i+1,"document_title":"Synthetic","page_number":1,"chunk_index":0,
+                 "score":.9,"content":fact} for i,fact in enumerate(facts)]
+        with patch.dict(os.environ,{"STUDYAI_CONTRADICTIONS":"1","STUDYAI_STRICT_ABSTENTION":"1"}), patch.object(AIService,"call_openai",AsyncMock(return_value=json.dumps({"selected":[{"source_id":1,"quote":facts[0]}]}))) as call:
+            result=asyncio.run(AIService.answer_question("What is the motor operating temperature?",chunks,"openai","synthetic-key"))
+            self.assertTrue(result.conflict)
+            self.assertEqual(len(result.evidence),2)
+            self.assertEqual(call.await_count,1)
+            missing=asyncio.run(AIService.answer_question("What is the motor mass in kilograms?",chunks,"openai","synthetic-key"))
+            self.assertFalse(missing.evidence)
+            self.assertEqual(call.await_count,1)
