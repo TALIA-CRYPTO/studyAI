@@ -1,11 +1,41 @@
 import re
 import json
 import sqlite3
+import os
+import heapq
 from collections import Counter
 from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional
 from app.services.embeddings import EmbeddingService
 from app.services.semantic import semantic_enabled, concepts, query_concepts, coverage, multi_enabled, clause_queries, enough
+
+
+class BoundedCandidates:
+    """Retain the exact global top-k and one champion per facet."""
+    def __init__(self, limit, facets):
+        self.limit=limit
+        self.heap=[]
+        self.facets=[None]*facets if facets>1 else []
+
+    def add(self,item):
+        key=(item["score"],-item["chunk_id"])
+        entry=(*key,item)
+        if len(self.heap)<self.limit:
+            heapq.heappush(self.heap,entry)
+        elif key>self.heap[0][:2]:
+            heapq.heapreplace(self.heap,entry)
+        for i,current in enumerate(self.facets):
+            score=item["_clause_scores"][i]
+            if score>=.55 and (current is None or (score,*key)>(current["_clause_scores"][i],current["score"],-current["chunk_id"])):
+                self.facets[i]=item
+
+    def select(self):
+        result=[]; seen=set()
+        for item in self.facets+[x[2] for x in sorted(self.heap,key=lambda x:x[:2],reverse=True)]:
+            if len(result)>=self.limit:break
+            if item is not None and item["chunk_id"] not in seen:
+                result.append(item); seen.add(item["chunk_id"])
+        return result
 
 
 class SearchService:
@@ -68,6 +98,7 @@ class SearchService:
         mode: str = "hybrid"  # "hybrid", "semantic", "lexical"
     ) -> List[Dict[str, Any]]:
         """Searches document chunks and ranks by score."""
+        optimized=mode=="hybrid" and semantic_enabled() and os.getenv("STUDYAI_BOUNDED_RETRIEVAL")=="1"
         sql = """
             SELECT 
                 c.id AS chunk_id,
@@ -95,8 +126,11 @@ class SearchService:
 
         if not academic_question(query) or not question_terms(query):
             return []
+        if optimized:
+            # Concept hybrid does not use stored hash embeddings.
+            sql=sql.replace("c.embedding,", "")
         cursor = conn.execute(sql, params)
-        rows = cursor.fetchall()
+        rows = cursor if optimized else cursor.fetchall()
 
         if not rows:
             return []
@@ -108,6 +142,9 @@ class SearchService:
             if query_words:
                 groups=clause_queries(query) if multi_enabled() else [query_words]
                 ranked=[]
+                bounded=BoundedCandidates(top_k,len(groups)) if optimized else None
+                lexical_words=question_terms(query) if optimized else None
+                metadata_cache={}
                 for row in rows:
                     content=row["content"]
                     words=concepts(content)
@@ -115,13 +152,35 @@ class SearchService:
                     concept_score=max(clause_scores)
                     if not concept_score:
                         continue
-                    lexical_score=cls._calculate_lexical_score(query,content,row["document_title"],row["tags"] or "")
+                    if optimized:
+                        # Reuse only within this owner-filtered request, bounded to 256 documents.
+                        key=row["document_id"]
+                        if key not in metadata_cache:
+                            value=set(terms(row["document_title"]))|set(terms(row["tags"] or ""))
+                            if len(metadata_cache)<256:metadata_cache[key]=value
+                        else:value=metadata_cache[key]
+                        counts=Counter(terms(content))
+                        n=len(lexical_words)
+                        lexical_coverage=sum(w in counts for w in lexical_words)/n
+                        frequency=sum(min(3,counts[w]) for w in lexical_words)/(3*n)
+                        metadata=sum(w in value for w in lexical_words)/n
+                        lexical_score=round(min(1.0,.78*lexical_coverage+.12*frequency+.10*metadata),4)
+                    else:
+                        lexical_score=cls._calculate_lexical_score(query,content,row["document_title"],row["tags"] or "")
                     score=round(.83*concept_score+.17*lexical_score,4)
-                    ranked.append({"chunk_id":row["chunk_id"],"document_id":row["document_id"],
+                    item={"chunk_id":row["chunk_id"],"document_id":row["document_id"],
                                    "chunk_index":row["chunk_index"],"page_number":row["page_number"],
                                    "document_title":row["document_title"],"category":row["category"],"tags":row["tags"],
                                    "content":content,"score":score,"lexical_score":lexical_score,
-                                   "semantic_score":round(concept_score,4),"_clause_scores":clause_scores})
+                                   "semantic_score":round(concept_score,4),"_clause_scores":clause_scores}
+                    if bounded is not None:bounded.add(item)
+                    else:ranked.append(item)
+                if bounded is not None:
+                    selected=bounded.select()
+                    for item in selected:
+                        item.pop("_clause_scores",None)
+                        item["snippet"]=cls._create_snippet(item["content"],query)
+                    return selected
                 ranked.sort(key=lambda x:(-x["score"],x["chunk_id"]))
                 selected=[];seen=set()
                 if len(groups)>1:
