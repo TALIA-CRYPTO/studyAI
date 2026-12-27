@@ -189,3 +189,48 @@ python -m tests.evaluate_expanded /tmp/expanded100.json
 ```
 
 Set the flags cumulatively to compare semantic retrieval, multi-document evidence, potential conflicts, then strict abstention against Phase 4A. The 24- and 100-question suites are unchanged (the scorer records the exact procedural warning separately). The 100-case corpus is synthetic and the held-out topics are visible in the repository; exact fact presence is not human semantic grading. A returned competing account can increase the benchmark's unexpected-source count when only one source was annotated as expected, even though it is an important disclosure. Review both that metric and the actual cited evidence. Live providers, production concurrency, real-world semantic-model accuracy and OCR are not validated by this benchmark.
+
+## Phase 4C: private feedback and spaced repetition
+
+Both features are independently opt-in, and do not require cloud AI or the Phase 4B ranking flags.
+
+| Flag | Effect |
+| --- | --- |
+| `STUDYAI_ANSWER_FEEDBACK=1` | Save, change or withdraw a categorical rating on a saved answer |
+| `STUDYAI_SPACED_REPETITION=1` | Create persistent cited flashcards, review due cards and see subject progress |
+
+Set these environment variables before restarting the application. Startup adds the `answer_feedback` and `review_cards` tables and a review-due index transactionally and idempotently, even with the flags off. Back up your database before deployment. Existing documents, questions and embeddings remain intact; no reindex is required. Disabling a flag hides that feature without deleting its records.
+
+### Answer feedback
+
+Students can rate their own stored answers as helpful, incorrect, incomplete, irrelevant, or incorrect citation. Each answer has at most one rating; the student can change or remove it, and history restores it. Ratings are private, with no free-text collection, automatic training, external transmission or cross-account dashboard. Deleting the question or clearing history removes its rating through a foreign-key cascade.
+
+API: authenticated `GET/PUT/DELETE /api/questions/{question_id}/feedback`; PUT body `{"rating":"helpful"}`. Mutations require the existing CSRF header and are rate-limited to 30/min per account.
+
+### Cited daily revision
+
+Under Flashcards, select an owned document and add it to the review deck. The existing manual flashcard mode remains available. Up to ten extractive definition cards are created from a document's exact source sentences, without a cloud call. Repeated or simultaneous generation does not duplicate cards or reset their schedules. Review sessions show up to 20 due questions in the UI (API limit 30), with answers and highlighted evidence revealed on demand. Each grade is applied once against the displayed revision; stale or duplicate grades require a queue refresh.
+
+| Rating | Next interval |
+| --- | --- |
+| Again | 10 minutes, reset interval |
+| Hard | 1 day initially; then round up 1.2 times the previous interval |
+| Good | 1 day initially; then at least 3 days or twice the previous interval |
+| Easy | At least 4 days or three times the previous interval |
+
+Intervals are capped at 365 days. Server timestamps are UTC; “reviewed today” counts distinct cards last reviewed during the current UTC day. The next due date is displayed in the browser's local timezone. Subject summaries include up to 50 categories, sorted by due then difficult count; difficult means last rating Again or Hard. This is a simple deterministic scheduler, not a validated memory model or complete review-event history. No push reminders or learning-effectiveness claims are made.
+
+All reads and writes are scoped to the current document owner; cards whose exact quote no longer exists are omitted, and deleting their source chunk or document cascades to its cards. Documents without recognized definitions may produce no cards.
+
+API: authenticated `POST /api/reviews/documents/{document_id}`, `GET /api/reviews/due?limit=20`, `GET /api/reviews/overview`, `GET /api/reviews/cards/{card_id}`, `POST /api/reviews/cards/{card_id}/grade` with `{"rating":"good","revision":0}`. Mutations require the CSRF header, with generation capped at 10/min and grading at 60/min per account.
+
+### Verification
+
+```bash
+python -m unittest discover -s tests -v
+python -m unittest tests.browser_security tests.browser_sources tests.browser_learning -v
+node tests/frontend_security.cjs
+python test_api.py
+```
+
+Use both Phase 4C flags and all Phase 4A/B flags for comparison with the Phase 4B original and expanded synthetic benchmarks. Feedback and review features do not alter retrieval, generation, citations or model costs. Absolute latency varies by machine and load. Real student data, actual learning outcomes, live cloud service behavior and production deployment were not tested.
