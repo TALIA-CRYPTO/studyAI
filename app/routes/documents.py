@@ -4,17 +4,18 @@ import uuid
 from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from typing import List, Optional
-from fastapi import Depends, APIRouter, UploadFile, File, Form, HTTPException, status
+from fastapi import Depends, APIRouter, UploadFile, File, Form, HTTPException, status, Path as ApiPath
 from app.database import get_db, UPLOADS_DIR
-from app.security import require_user
+from app.security import require_user, rate_limit
 from app.schemas import (
-    DocumentOut, DocumentDetail, DocumentChunkOut, NoteCreate,
+    DocumentOut, DocumentDetail, DocumentChunkOut, NoteCreate, DocumentEditRequest,
     SummaryResponse, FlashcardResponse, QuizResponse
 )
 from app.services.document_processor import DocumentProcessor
 from app.services.safe_pdf import parse_pdf
 from app.services.embeddings import EmbeddingService
 from app.services.ai import AIService
+from app.services import document_editing
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -383,3 +384,19 @@ async def quiz_document(document_id: int, user_id: int = Depends(require_user)):
             title=doc["title"],
             quiz=quiz
         )
+
+
+# Phase 4D: explicit edit resource; independent of upload/parsing paths.
+@router.get("/{document_id}/edit")
+def read_edit(document_id: int = ApiPath(...,ge=1,le=2**63-1),user_id: int = Depends(require_user)):
+    if not document_editing.enabled():raise HTTPException(404,"Document editing unavailable")
+    with get_db() as conn:
+        conn.execute("BEGIN")
+        return document_editing.view(conn,user_id,document_id)
+
+
+@router.patch("/{document_id}/edit")
+def patch_edit(payload: DocumentEditRequest,document_id: int = ApiPath(...,ge=1,le=2**63-1),user_id: int = Depends(require_user)):
+    if not document_editing.enabled():raise HTTPException(404,"Document editing unavailable")
+    rate_limit(f"document_edit:{user_id}",10)
+    return document_editing.edit(user_id,document_id,payload)

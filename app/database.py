@@ -59,6 +59,10 @@ def init_db():
             );
         """)
 
+        # Phase 4D: optimistic document revisions, no existing content rewritten.
+        if "revision" not in {r["name"] for r in conn.execute("PRAGMA table_info(documents)")}:
+            conn.execute("ALTER TABLE documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+
         # Document Chunks table
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS document_chunks (

@@ -268,3 +268,12 @@ class DashboardStats(BaseModel):
 class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     default_provider: Provider = "local_simulated"
+
+
+class DocumentEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(...,strict=True,ge=0,le=2**63-2)
+    title: Optional[str] = Field(None,min_length=1,max_length=255)
+    category: Optional[str] = Field(None,min_length=1,max_length=100)
+    tags: Optional[str] = Field(None,max_length=500)
+    content: Optional[str] = Field(None,min_length=1,max_length=200_000)

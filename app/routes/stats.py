@@ -1,4 +1,4 @@
-from app.services import reviews
+from app.services import reviews, document_editing
 from typing import Dict, Any
 from fastapi import APIRouter, Depends
 from app.database import get_db
@@ -96,7 +96,8 @@ async def get_settings(user_id: int = Depends(require_user)):
             "gemini_api_key_configured": "gemini" in available,
             "openai_api_key_configured": "openai" in available,
             "default_provider": user_preference(conn,user_id),
-            "spaced_repetition_enabled": reviews.enabled()
+            "spaced_repetition_enabled": reviews.enabled(),
+            "document_editing_enabled": document_editing.enabled()
         }
 
 

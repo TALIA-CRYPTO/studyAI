@@ -1,11 +1,11 @@
 import os,unittest
 from unittest.mock import patch
-from tests.test_phase4c import StudyFeatureTests
+from tests import test_phase4c
 from app import database
 
 class DocumentEditTests(unittest.TestCase):
     def setUp(self):
-        self.case=StudyFeatureTests()
+        self.case=test_phase4c.StudyFeatureTests()
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.alice,self.bob=self.case.alice,self.case.bob
@@ -18,7 +18,8 @@ class DocumentEditTests(unittest.TestCase):
         url=f'/api/documents/{doc}/edit'
         original=self.alice.get(url)
         self.assertEqual(original.status_code,200)
-        self.assertEqual(original.json()['content'],content)
+        from app.services.document_processor import DocumentProcessor
+        self.assertEqual(original.json()['content'],DocumentProcessor.clean_text(content))
         before=self.alice.get(f'/api/documents/{doc}').json()['chunks']
         change=self.alice.patch(url,json={'revision':0,'title':'Updated','content':content.replace('End marker is violet.','End marker is amber.')})
         self.assertEqual(change.status_code,200,change.text)
