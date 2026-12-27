@@ -38,6 +38,7 @@ def init_db():
     """Initializes the SQLite database tables and indexes."""
     with get_db() as conn:
         conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
 
         # Documents table
@@ -113,6 +114,13 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(user_id,id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_questions_owner ON questions(user_id,id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at)")
+
+        # Phase 4C additive migration; no history content copied or rewritten.
+        cursor.execute("""CREATE TABLE IF NOT EXISTS answer_feedback (
+            question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+            rating TEXT NOT NULL CHECK(rating IN ('helpful','incorrect','incomplete','irrelevant','incorrect_citation')),
+            updated_at INTEGER NOT NULL CHECK(updated_at>=0)
+        )""")
 
         # Create indexes for fast lookup and search
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON document_chunks(document_id);")

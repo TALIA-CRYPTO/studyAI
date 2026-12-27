@@ -6,11 +6,12 @@ from app.monitoring import metrics
 from app.security import require_user, rate_limit
 from app.providers import resolve_provider
 from app.schemas import (
-    QuestionRequest, QuestionResponse, QuestionHistoryItem, SourceCitation, SourceVerification
+    QuestionRequest, QuestionResponse, QuestionHistoryItem, SourceCitation, SourceVerification, FeedbackUpdate, FeedbackOut
 )
 from app.services.search import SearchService
 from app.services.ai import AIService
 from app.services.history import current_sources
+from app.services import feedback
 from app.services.source_verification import enabled as verification_enabled, verify_source, unavailable
 
 router = APIRouter(prefix="/questions", tags=["questions"])
@@ -70,6 +71,7 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
         response=QuestionResponse(
             id=question_id,question=question_text,answer=answer,sources=sources,
             source_verification_enabled=verification_enabled(),
+            feedback_enabled=feedback.enabled(),
             confidence=round(max((s.score for s in sources),default=0.0),2),
             model_used=result.model,created_at=str(row["created_at"]))
     metrics.increment("answers")
@@ -85,9 +87,9 @@ async def list_question_history(limit: int = Query(50,ge=1,le=100), user_id: int
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT id, question, answer, sources, model_used, created_at 
-            FROM questions WHERE user_id = ?
-            ORDER BY id DESC 
+            SELECT q.id, q.question, q.answer, q.sources, q.model_used, q.created_at, f.rating
+            FROM questions q LEFT JOIN answer_feedback f ON f.question_id=q.id WHERE q.user_id = ?
+            ORDER BY q.id DESC 
             LIMIT ?
             """,
             (user_id,limit)
@@ -104,6 +106,8 @@ async def list_question_history(limit: int = Query(50,ge=1,le=100), user_id: int
                 answer=r["answer"],
                 sources=sources,
                 source_verification_enabled=verification_enabled(),
+                feedback_enabled=feedback.enabled(),
+                feedback=r["rating"] if feedback.enabled() else None,
                 model_used=r["model_used"] or "StudyAI Engine",
                 created_at=str(r["created_at"])
             ))
@@ -121,6 +125,34 @@ def inspect_source(question_id: int = Path(...,ge=1,le=2**63-1),
         # One read snapshot covers the history record and its source.
         conn.execute("BEGIN")
         return verify_source(conn,user_id,question_id,chunk_id)
+
+
+@router.get("/{question_id}/feedback",response_model=FeedbackOut)
+def get_feedback(question_id: int = Path(...,ge=1,le=2**63-1), user_id: int = Depends(require_user)):
+    if not feedback.enabled():
+        raise HTTPException(404,"Feedback unavailable")
+    with get_db() as conn:
+        return feedback.lookup(conn,user_id,question_id)
+
+
+@router.put("/{question_id}/feedback",response_model=FeedbackOut)
+def put_feedback(payload: FeedbackUpdate, question_id: int = Path(...,ge=1,le=2**63-1), user_id: int = Depends(require_user)):
+    if not feedback.enabled():
+        raise HTTPException(404,"Feedback unavailable")
+    rate_limit(f"feedback:{user_id}",30)
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return feedback.save(conn,user_id,question_id,payload.rating)
+
+
+@router.delete("/{question_id}/feedback",response_model=FeedbackOut)
+def delete_feedback(question_id: int = Path(...,ge=1,le=2**63-1), user_id: int = Depends(require_user)):
+    if not feedback.enabled():
+        raise HTTPException(404,"Feedback unavailable")
+    rate_limit(f"feedback:{user_id}",30)
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return feedback.withdraw(conn,user_id,question_id)
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_200_OK)

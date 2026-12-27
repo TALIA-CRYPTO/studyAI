@@ -107,6 +107,19 @@ class SourceVerification(BaseModel):
     passages: List[EvidencePassage]
 
 
+FeedbackRating = Literal["helpful","incorrect","incomplete","irrelevant","incorrect_citation"]
+
+
+class FeedbackUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rating: FeedbackRating
+
+
+class FeedbackOut(BaseModel):
+    rating: Optional[FeedbackRating] = None
+    updated_at: Optional[int] = None
+
+
 class QuestionResponse(BaseModel):
     id: Optional[int] = None
     question: str
@@ -114,6 +127,8 @@ class QuestionResponse(BaseModel):
     sources: List[SourceCitation]
     confidence: float
     source_verification_enabled: bool = False
+    feedback_enabled: bool = False
+    feedback: Optional[FeedbackRating] = None
     model_used: str
     created_at: Optional[str] = None
 
@@ -126,6 +141,8 @@ class QuestionHistoryItem(BaseModel):
     model_used: str
     created_at: str
     source_verification_enabled: bool = False
+    feedback_enabled: bool = False
+    feedback: Optional[FeedbackRating] = None
 
 
 # --- Study Tools Schemas ---
