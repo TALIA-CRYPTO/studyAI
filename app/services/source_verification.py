@@ -33,6 +33,8 @@ def verify_source(conn,user_id,question_id,chunk_id):
     if len(matches)!=1:
         raise unavailable()
     citation=matches[0]
+    if not 1<=citation.document_id<=2**63-1:
+        raise unavailable()
     # Owner check is in the retrieval query, not an after-the-fact filter.
     row=conn.execute("""SELECT c.content,c.page_number,c.chunk_index,d.title,d.id AS document_id
         FROM document_chunks c JOIN documents d ON d.id=c.document_id

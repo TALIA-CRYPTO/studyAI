@@ -1515,9 +1515,10 @@ body {
 
 /* Exact citation viewer: context is read-only plain text. */
 .source-dialog {
-  color: var(--text-primary);
-  background: var(--bg-secondary, #131c2d);
-  border: 1px solid var(--border-color, #39445a);
+  color: var(--text-main);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--bg-glass-border);
+  margin: auto;
   border-radius: 16px;
   padding: 0;
   width: min(720px, calc(100% - 32px));
