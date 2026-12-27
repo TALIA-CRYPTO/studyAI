@@ -315,3 +315,12 @@ smoke, or advisory-audit failures. It never deploys or touches a live database.
 The example systemd and Nginx templates require target-host review and real
 certificate configuration. No deployment or production data migration was
 performed by this phase.
+
+### Vercel deployment (optional hosted profile)
+
+See [deploy/VERCEL.md](deploy/VERCEL.md) for the dedicated Turso libSQL,
+private Vercel Blob, shared rate-limit and release-gate configuration.
+Do not deploy local SQLite storage into a serverless temporary directory.
+The local SQLite deployment and 25 MiB upload limit remain supported; the
+hosted profile caps individual originals at 4,000,000 bytes. Live provider
+acceptance and cloud recovery testing are required before public access.

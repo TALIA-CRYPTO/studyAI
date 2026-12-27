@@ -1,0 +1,15 @@
+data/
+upload/
+*.db
+*.db-*
+*.sqlite3
+.env
+.env.*
+.venv/
+venv/
+tests/
+deploy/
+scripts/
+.git/
+*.mbox
+*.log
