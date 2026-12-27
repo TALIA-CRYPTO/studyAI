@@ -153,3 +153,39 @@ node tests/frontend_security.cjs
 ```
 
 The 100-case suite reveals weaknesses that the original 24 direct-heavy cases did not expose (especially paraphrases, multi-document evidence and conflicting claims). Phase 4A intentionally leaves retrieval and generation policy unchanged; use these measurements to propose Phase 4B rather than tuning to the held-out set.
+
+## Phase 4B: optional offline evidence improvements
+
+Set the following flags before starting the server. Each defaults off; the last three operate only when the concept-aware retrieval flag is enabled.
+
+| Flag | Effect |
+| --- | --- |
+| `STUDYAI_SEMANTIC_RETRIEVAL=1` | Concept-aware hybrid search and extractive evidence selection |
+| `STUDYAI_MULTI_DOCUMENT=1` | Reserve retrieval capacity for each explicit question facet; require evidence for every facet |
+| `STUDYAI_CONTRADICTIONS=1` | Preserve competing source accounts and show a potential-conflict/version warning |
+| `STUDYAI_STRICT_ABSTENTION=1` | Reject unsupported explicit measurements, mismatched named anchors, missing quantities and unsupported negative requests |
+
+Example:
+
+```bash
+STUDYAI_SEMANTIC_RETRIEVAL=1 STUDYAI_MULTI_DOCUMENT=1 STUDYAI_CONTRADICTIONS=1 STUDYAI_STRICT_ABSTENTION=1 STUDYAI_SOURCE_VERIFICATION=1 STUDYAI_MONITORING=1 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log --limit-concurrency 32
+```
+
+### Retrieval and limits
+
+The enhanced hybrid ranker uses deterministic educational terminology aliases, inflection normalization, a small number of directional concept-category expansions and weighting of broad framing terms. It ranks only caller-owned, category/document-filtered SQLite rows. It needs no network, new package, model download, vector conversion, schema change or reindex. The explicit lexical and legacy hash-vector semantic search modes remain unchanged; when the flag enables hybrid mode, its `semantic_score` is normalized concept coverage, not an embedding cosine score or a calibrated probability. The hybrid ranker still scans the scoped corpus, so large-corpus performance remains workload-dependent. Semantic aliases are retrieval hints and never evidence themselves; all answers consist of exact retrieved and revalidated excerpts.
+
+Explicit multi-part questions reserve candidates for up to four decomposed facets within the requested top-k. All facets must have qualifying evidence; insufficient top-k or a missing/filtered facet causes abstention. This is not arbitrary multi-hop reasoning or calculation. The comparison policy preserves different accounts from distinct documents for explicit version/contradiction requests; it also detects some comparable numeric, polarity and version differences within the same subject. It bounds pairwise work (up to 48 candidate passages, at most eight per document). Its warning is intentionally tentative: it cannot reliably detect every implicit categorical contradiction, confirm factual truth, or reconcile differing scopes and units. Explicit comparisons with fewer than two suitable sources abstain. Cloud selection cannot omit a required facet or one side of a flagged conflict.
+
+The strict guard requires explicit numerical evidence in requested units, and checks named anchors and negative phrasing before generation. It never converts units or computes missing measurements from formulas. These are English-oriented heuristics, not a proof that every excerpt fully answers every question. They can conservatively abstain on valid paraphrases. Citations and the existing exact-source viewer retain their original format and ownership checks. The potential-conflict notice is saved with the answer; it is a procedural warning, not a generated factual claim. The expanded benchmark scores it separately and counts it as unsupported when it lacks two distinct, valid cited sources.
+
+### Reproduce measurements
+
+```bash
+python -m unittest discover -s tests -v
+python -m unittest tests.browser_security tests.browser_sources -v
+python -m tests.evaluate_rag /path/to/studyai_phase3_evaluation.json /tmp/original24.json
+python -m tests.evaluate_expanded /tmp/expanded100.json
+```
+
+Set the flags cumulatively to compare semantic retrieval, multi-document evidence, potential conflicts, then strict abstention against Phase 4A. The 24- and 100-question suites are unchanged (the scorer records the exact procedural warning separately). The 100-case corpus is synthetic and the held-out topics are visible in the repository; exact fact presence is not human semantic grading. A returned competing account can increase the benchmark's unexpected-source count when only one source was annotated as expected, even though it is an important disclosure. Review both that metric and the actual cited evidence. Live providers, production concurrency, real-world semantic-model accuracy and OCR are not validated by this benchmark.
