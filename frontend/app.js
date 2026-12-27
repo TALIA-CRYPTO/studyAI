@@ -472,7 +472,7 @@ async function sendQuestion(text) {
     });
 
     removeTypingIndicator(typingId);
-    appendChatMessage('assistant', data.answer, data.sources, data.model_used, data.confidence, data.id, data.source_verification_enabled);
+    appendChatMessage('assistant', data.answer, data.sources, data.model_used, data.confidence, data.id, data.source_verification_enabled, data.feedback_enabled, data.feedback);
 
     // Update engine tag
     $('#chatEngineTag').textContent = `Model: ${data.model_used} (RAG)`;
@@ -484,7 +484,7 @@ async function sendQuestion(text) {
   }
 }
 
-function appendChatMessage(role, text, sources = [], model = '', confidence = 0, questionId = null, verify = false) {
+function appendChatMessage(role, text, sources = [], model = '', confidence = 0, questionId = null, verify = false, feedbackEnabled = false, feedback = null) {
   const container = $('#chatMessagesContainer');
   const row = document.createElement('div');
   row.className = `message-row message-${role}`;
@@ -527,12 +527,82 @@ function appendChatMessage(role, text, sources = [], model = '', confidence = 0,
       }
       bubble.appendChild(srcBox);
     }
+    if (feedbackEnabled && Number.isSafeInteger(questionId) && questionId > 0) {
+      bubble.appendChild(answerFeedbackPanel(questionId, feedback));
+    }
   }
 
   row.appendChild(avatar);
   row.appendChild(bubble);
   container.appendChild(row);
   container.scrollTop = container.scrollHeight;
+}
+
+function answerFeedbackPanel(questionId, initialRating) {
+  const ratings = [
+    ['helpful', 'Helpful'], ['incorrect', 'Incorrect'], ['incomplete', 'Incomplete'],
+    ['irrelevant', 'Irrelevant'], ['incorrect_citation', 'Incorrect citation']
+  ];
+  const panel = document.createElement('div');
+  panel.className = 'answer-feedback';
+  const label = document.createElement('label');
+  label.textContent = 'Rate this answer';
+  const select = document.createElement('select');
+  select.className = 'select-input';
+  select.setAttribute('aria-label', 'Rate this answer');
+  for (const [value, text] of [['', 'Choose feedback'], ...ratings]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  }
+  label.appendChild(select);
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'btn btn-sm btn-secondary';
+  save.textContent = 'Save feedback';
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn btn-sm btn-ghost';
+  remove.textContent = 'Remove feedback';
+  const status = document.createElement('span');
+  status.className = 'feedback-status';
+  status.setAttribute('role', 'status');
+  let saved = ratings.some(([value]) => value === initialRating) ? initialRating : '';
+  let busy = false;
+  select.value = saved;
+  status.textContent = saved ? 'Feedback saved' : '';
+  function sync() {
+    select.disabled = busy;
+    save.disabled = busy || !select.value || select.value === saved;
+    remove.disabled = busy || !saved;
+  }
+  select.addEventListener('change', () => {
+    status.textContent = select.value === saved ? (saved ? 'Feedback saved' : '') : 'Unsaved selection';
+    sync();
+  });
+  async function submit(withdraw) {
+    if (busy) return;
+    busy = true;
+    sync();
+    try {
+      const result = await apiFetch(`/questions/${questionId}/feedback`, withdraw ? { method: 'DELETE' } :
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rating: select.value }) });
+      saved = result.rating || '';
+      select.value = saved;
+      status.textContent = withdraw ? 'Feedback removed' : 'Feedback saved';
+    } catch {
+      status.textContent = 'Could not update feedback. Try again.';
+    } finally {
+      busy = false;
+      sync();
+    }
+  }
+  save.addEventListener('click', () => submit(false));
+  remove.addEventListener('click', () => submit(true));
+  panel.append(label, save, remove, status);
+  sync();
+  return panel;
 }
 
 function configureCitation(button, questionId, chunkId) {
@@ -663,7 +733,7 @@ async function loadChatHistory() {
         const history = await apiFetch('/questions?limit=30');
         for (const entry of history.slice().reverse()) {
           appendChatMessage('user', entry.question);
-          appendChatMessage('assistant', entry.answer, entry.sources, entry.model_used, 0, entry.id, entry.source_verification_enabled);
+          appendChatMessage('assistant', entry.answer, entry.sources, entry.model_used, 0, entry.id, entry.source_verification_enabled, entry.feedback_enabled, entry.feedback);
         }
         if (!history.length) {
           appendChatMessage('assistant', 'Ask a question about your uploaded study materials. I will cite relevant excerpts or tell you when evidence is insufficient.');

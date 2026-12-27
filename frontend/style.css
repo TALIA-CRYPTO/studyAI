@@ -1547,3 +1547,18 @@ body {
 .inline-source-button:focus-visible, .source-tag-item:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .source-unavailable { font-size: .85em; opacity: .8; }
 button.source-tag-item { font-family: inherit; text-align: left; }
+
+
+.answer-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .55rem;
+  margin-top: .8rem;
+  padding-top: .65rem;
+  border-top: 1px solid var(--bg-glass-border);
+  font-size: .8rem;
+}
+.answer-feedback label { display: grid; gap: .3rem; color: var(--text-muted); }
+.answer-feedback select { max-width: 100%; font-size: .8rem; }
+.feedback-status { color: var(--text-muted); align-self: center; }
