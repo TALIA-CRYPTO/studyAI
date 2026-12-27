@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response
 from starlette.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 
@@ -20,6 +21,8 @@ MAX_JSON = 512 * 1024
 MAX_KEYS = 10000
 _lock = threading.Lock()
 _windows = OrderedDict()
+_upload_slots = threading.BoundedSemaphore(4)
+_auth_slots = threading.BoundedSemaphore(4)
 
 
 def rate_limit(key: str, limit: int, seconds: int = 60):
@@ -43,13 +46,14 @@ def rate_limit(key: str, limit: int, seconds: int = 60):
 def password_hash(password: str, salt: str | None = None) -> str:
     salt = salt or secrets.token_hex(16)
     value = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt),
-                           n=2**15, r=8, p=1, maxmem=64*1024*1024)
-    return salt + "$" + value.hex()
+                           n=2**15, r=8, p=3, maxmem=64*1024*1024)
+    return "scrypt-v1$" + salt + "$" + value.hex()
 
 
 def verify_password(password: str, encoded: str) -> bool:
     try:
-        salt, _ = encoded.split("$", 1)
+        scheme, salt, _ = encoded.split("$", 2)
+        if scheme != "scrypt-v1": return False
         return hmac.compare_digest(password_hash(password, salt), encoded)
     except (ValueError, TypeError):
         return False
@@ -71,7 +75,7 @@ def start_session(response: Response, user_id: int):
                         samesite="strict", path="/")
 
 
-def require_user(request: Request) -> int:
+def session_user(request: Request) -> int:
     token = request.cookies.get(COOKIE, "")
     if not token or len(token) > 100:
         raise HTTPException(401, "Sign in required")
@@ -80,7 +84,11 @@ def require_user(request: Request) -> int:
                            (token_hash(token),int(time.time()))).fetchone()
     if not row:
         raise HTTPException(401, "Sign in required")
-    user_id = row["user_id"]
+    return row["user_id"]
+
+
+def require_user(request: Request) -> int:
+    user_id = session_user(request)
     rate_limit(f"user:{user_id}", 120)
     if request.url.path == "/api/questions" and request.method == "POST":
         rate_limit(f"ai:{user_id}", 12)
@@ -95,6 +103,24 @@ class SecurityMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        slots = None
+        if scope["type"] == "http" and scope["method"] == "POST":
+            path=scope.get("path")
+            if path=="/api/documents/upload":
+                slots=_upload_slots
+            elif path in ("/api/auth/register","/api/auth/login"):
+                slots=_auth_slots
+        if slots is None:
+            return await self._dispatch(scope,receive,send)
+        if not slots.acquire(blocking=False):
+            response=JSONResponse({"detail":"Request capacity reached"},status_code=429,headers={"Retry-After":"5","Cache-Control":"no-store"})
+            return await response(scope,receive,send)
+        try:
+            return await self._dispatch(scope,receive,send)
+        finally:
+            slots.release()
+
+    async def _dispatch(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         headers = {k.lower(): v for k,v in scope.get("headers", [])}
@@ -120,6 +146,7 @@ class SecurityMiddleware:
                 rate_limit(f"ip:{ip}", 240)
                 if path in ("/api/auth/login", "/api/auth/register"):
                     rate_limit(f"auth:{ip}:{path}", 10, 60)
+                    rate_limit("auth:global",120,60)
             except HTTPException as exc:
                 return await reject(exc.status_code, exc.detail, exc.headers)
             if method not in ("GET","HEAD","OPTIONS"):
@@ -130,6 +157,11 @@ class SecurityMiddleware:
                     expected = os.getenv("STUDYAI_ORIGIN") or (scope.get("scheme","http") + "://" + headers.get(b"host",b"").decode("latin1"))
                     if origin.decode("latin1") != expected:
                         return await reject(403, "Cross-origin request rejected")
+            if path=="/api/documents/upload" and method=="POST":
+                try:
+                    await run_in_threadpool(session_user,Request(scope))
+                except HTTPException as exc:
+                    return await reject(exc.status_code,exc.detail)
             if method in ("POST","PUT","PATCH"):
                 limit = MAX_BODY if path == "/api/documents/upload" else MAX_JSON
                 raw_length = headers.get(b"content-length")

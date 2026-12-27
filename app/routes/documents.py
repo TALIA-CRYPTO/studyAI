@@ -247,8 +247,8 @@ async def get_document(document_id: int, user_id: int = Depends(require_user)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT id, document_id, chunk_index, page_number, content, char_count, created_at FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC",
-            (document_id,)
+            "SELECT id, document_id, chunk_index, page_number, content, char_count, created_at FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC",
+            (document_id,user_id)
         )
         chunk_rows = cursor.fetchall()
 
@@ -312,8 +312,8 @@ async def summarize_document(document_id: int, user_id: int = Depends(require_us
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC LIMIT 10",
-            (document_id,)
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC LIMIT 10",
+            (document_id,user_id)
         )
         chunks = cursor.fetchall()
         chunks_data = [dict(c) for c in chunks]
@@ -338,8 +338,8 @@ async def flashcards_document(document_id: int, user_id: int = Depends(require_u
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC LIMIT 15",
-            (document_id,)
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC LIMIT 15",
+            (document_id,user_id)
         )
         chunks = cursor.fetchall()
         chunks_data = [dict(c) for c in chunks]
@@ -363,8 +363,8 @@ async def quiz_document(document_id: int, user_id: int = Depends(require_user)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? ORDER BY chunk_index ASC LIMIT 10",
-            (document_id,)
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC LIMIT 10",
+            (document_id,user_id)
         )
         chunks = cursor.fetchall()
         chunks_data = [dict(c) for c in chunks]

@@ -199,3 +199,12 @@ class SecurityTests(unittest.TestCase):
         with patch("app.services.safe_pdf.subprocess.run",side_effect=subprocess.TimeoutExpired("worker",15)):
             with self.assertRaises(ValueError):
                 parse_pdf(buf.getvalue())
+
+    def test_unauthenticated_upload_rejected_before_validation(self):
+        r=self.client.post("/api/documents/upload",content=b"not multipart")
+        self.assertEqual(r.status_code,401)
+
+    def test_auth_rate_limit(self):
+        for _ in range(10):
+            self.assertEqual(self.client.post("/api/auth/login",json={"username":"nonexistent","password":"wrong"}).status_code,401)
+        self.assertEqual(self.client.post("/api/auth/login",json={"username":"nonexistent","password":"wrong"}).status_code,429)
