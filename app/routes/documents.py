@@ -27,15 +27,7 @@ def prepare_chunks(pages):
     return chunks
 
 
-@router.post("/upload", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
-async def upload_document(
-    file: UploadFile = File(...),
-    title: Optional[str] = Form(None,max_length=255),
-    category: Optional[str] = Form("General",max_length=100),
-    tags: Optional[str] = Form("",max_length=500),
-    user_id: int = Depends(require_user)
-):
-    """Uploads and processes a document (PDF, TXT, MD)."""
+async def parse_upload_material(file):
     filename = file.filename or "uploaded_file"
     if len(filename)>255 or not filename or any(ord(ch)<32 for ch in filename) or "/" in filename or chr(92) in filename or filename in (".",".."):
         raise HTTPException(400,"Invalid filename")
@@ -58,7 +50,6 @@ async def upload_document(
         raise HTTPException(400,"Invalid PDF signature")
     if ext!=".pdf" and b"\x00" in file_bytes:
         raise HTTPException(400,"Invalid text document")
-    doc_title = title.strip() if title and title.strip() else os.path.splitext(filename)[0]
 
     # Extract text based on file type
     try:
@@ -76,6 +67,20 @@ async def upload_document(
     full_text = "\n\n".join([p["text"] for p in pages_content])
     if len(full_text)>DocumentProcessor.MAX_EXTRACTED_CHARS:
         raise HTTPException(413,"Extracted document exceeds limit")
+    return filename,ext,file_bytes,file_type,pages_content,full_text
+
+
+@router.post("/upload", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(None,max_length=255),
+    category: Optional[str] = Form("General",max_length=100),
+    tags: Optional[str] = Form("",max_length=500),
+    user_id: int = Depends(require_user)
+):
+    """Uploads and processes a document (PDF, TXT, MD)."""
+    filename,ext,file_bytes,file_type,pages_content,full_text=await parse_upload_material(file)
+    doc_title = title.strip() if title and title.strip() else os.path.splitext(filename)[0]
     content_hash = DocumentProcessor.compute_hash(full_text)
     char_count = len(full_text)
     word_count = len(full_text.split())
@@ -401,3 +406,18 @@ def patch_edit(payload: DocumentEditRequest,document_id: int = ApiPath(...,ge=1,
     if not document_editing.enabled():raise HTTPException(404,"Document editing unavailable")
     rate_limit(f"document_edit:{user_id}",10)
     return document_editing.edit(user_id,document_id,payload)
+
+
+@router.post("/{document_id}/replace")
+async def replace_upload(file: UploadFile=File(...),revision: int=Form(...,ge=0,le=2**63-2),
+                         document_id: int=ApiPath(...,ge=1,le=2**63-1),user_id: int=Depends(require_user)):
+    if not document_editing.enabled():raise HTTPException(404,"Document editing unavailable")
+    rate_limit(f"document_edit:{user_id}",10)
+    # Reject foreign and stale requests before invoking the upload parser.
+    with get_db() as conn:
+        doc=document_editing.owned(conn,user_id,document_id)
+        if doc["revision"]!=revision or doc["file_type"]=="note":
+            raise HTTPException(409,"Document unavailable for file replacement")
+    filename,ext,file_bytes,file_type,pages,text=await parse_upload_material(file)
+    return await run_in_threadpool(document_editing.replace_upload,user_id,document_id,revision,
+                                  filename,ext,file_bytes,file_type,pages,text,UPLOADS_DIR)

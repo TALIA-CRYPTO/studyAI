@@ -1,6 +1,8 @@
 """Optimistic owner-scoped edits; immutable citation identities for changed chunks."""
 import os
 import json
+import uuid
+from pathlib import Path
 from fastapi import HTTPException
 from app.database import get_db
 from app.services.document_processor import DocumentProcessor
@@ -41,6 +43,39 @@ def view(conn,user_id,document_id):
     return {k:doc[k] for k in ("id","title","category","tags","file_type","revision")} | {"content":text,"can_edit_content":text is not None}
 
 
+def prepare_replacement(old,pages):
+    new=DocumentProcessor.chunk_document(pages)
+    if not new:raise HTTPException(400,"Document contains no text")
+    prior={r["content"]:r["embedding"] for r in old}
+    for chunk in new:
+        embedding=prior.get(chunk["content"])
+        chunk["embedding"]=embedding if embedding and EmbeddingService.decode_local_embedding(embedding) is not None else json.dumps(EmbeddingService.get_local_embedding(chunk["content"]))
+    return new
+
+
+def update_chunks(conn,document_id,old,new):
+    # Keep chunk IDs only for byte-identical passages in the same location.
+    by_location={(r["chunk_index"],r["page_number"],r["content"]):r["id"] for r in old}
+    kept=set(); targets=[]
+    for chunk in new:
+        key=(chunk["chunk_index"],chunk["page_number"],chunk["content"])
+        chunk_id=by_location.get(key)
+        if chunk_id is not None:kept.add(chunk_id)
+        else:
+            chunk_id=conn.execute("""INSERT INTO document_chunks(document_id,chunk_index,page_number,content,char_count,embedding)
+                VALUES(?,?,?,?,?,?)""",(document_id,chunk["chunk_index"],chunk["page_number"],chunk["content"],chunk["char_count"],chunk["embedding"])).lastrowid
+        targets.append((chunk_id,{q for q in sentences(chunk["content"]) if not looks_like_instruction(q)}))
+    obsolete=[r["id"] for r in old if r["id"] not in kept]
+    # Reattach only exact surviving answers to their current source; changed
+    # answers are removed by cascade, never silently rescheduled.
+    for chunk_id in obsolete:
+        for card in conn.execute("SELECT id,answer FROM review_cards WHERE chunk_id=?",(chunk_id,)).fetchall():
+            target=next((cid for cid,quotes in targets if card["answer"] in quotes),None)
+            if target is not None:
+                conn.execute("UPDATE review_cards SET chunk_id=? WHERE id=?",(target,card["id"]))
+        conn.execute("DELETE FROM document_chunks WHERE id=? AND document_id=?",(chunk_id,document_id))
+
+
 def edit(user_id,document_id,payload):
     with get_db() as conn:
         conn.execute("BEGIN")
@@ -60,11 +95,7 @@ def edit(user_id,document_id,payload):
         text=DocumentProcessor.clean_text(fields["content"])
         if not text or not text.strip():raise HTTPException(400,"Note content cannot be empty")
         if text!=original:
-            new=DocumentProcessor.chunk_document([{"page_number":1,"text":text}])
-            prior={r["content"]:r["embedding"] for r in old}
-            for chunk in new:
-                embedding=prior.get(chunk["content"])
-                chunk["embedding"]=embedding if embedding and EmbeddingService.decode_local_embedding(embedding) is not None else json.dumps(EmbeddingService.get_local_embedding(chunk["content"]))
+            new=prepare_replacement(old,[{"page_number":1,"text":text}])
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         current=owned(conn,user_id,document_id)
@@ -75,28 +106,55 @@ def edit(user_id,document_id,payload):
             digest=DocumentProcessor.compute_hash(text)
             if conn.execute("SELECT 1 FROM documents WHERE user_id=? AND content_hash=? AND id<>?",(user_id,digest,document_id)).fetchone():
                 raise HTTPException(409,"Document already exists in your library")
-            # Keep chunk IDs only for byte-identical passages in the same location.
-            by_location={(r["chunk_index"],r["page_number"],r["content"]):r["id"] for r in old}
-            kept=set(); targets=[]
-            for chunk in new:
-                key=(chunk["chunk_index"],chunk["page_number"],chunk["content"])
-                chunk_id=by_location.get(key)
-                if chunk_id is not None:kept.add(chunk_id)
-                else:
-                    chunk_id=conn.execute("""INSERT INTO document_chunks(document_id,chunk_index,page_number,content,char_count,embedding)
-                        VALUES(?,?,?,?,?,?)""",(document_id,chunk["chunk_index"],chunk["page_number"],chunk["content"],chunk["char_count"],chunk["embedding"])).lastrowid
-                targets.append((chunk_id,{q for q in sentences(chunk["content"]) if not looks_like_instruction(q)}))
-            obsolete=[r["id"] for r in old if r["id"] not in kept]
-            # Reattach only exact surviving answers to their current source; changed
-            # answers are removed by cascade, never silently rescheduled.
-            for chunk_id in obsolete:
-                for card in conn.execute("SELECT id,answer FROM review_cards WHERE chunk_id=?",(chunk_id,)).fetchall():
-                    target=next((cid for cid,quotes in targets if card["answer"] in quotes),None)
-                    if target is not None:
-                        conn.execute("UPDATE review_cards SET chunk_id=? WHERE id=?",(target,card["id"]))
-                conn.execute("DELETE FROM document_chunks WHERE id=? AND document_id=?",(chunk_id,document_id))
+            update_chunks(conn,document_id,old,new)
             conn.execute("UPDATE documents SET char_count=?,word_count=?,content_hash=? WHERE id=? AND user_id=?",
                          (len(text),len(text.split()),digest,document_id,user_id))
         conn.execute("UPDATE documents SET title=?,category=?,tags=?,revision=revision+1 WHERE id=? AND user_id=? AND revision=?",
                      (meta["title"],meta["category"],meta["tags"],document_id,user_id,payload.revision))
         return view(conn,user_id,document_id)
+
+def replace_upload(user_id,document_id,revision,filename,ext,file_bytes,file_type,pages,text,uploads_dir):
+    with get_db() as conn:
+        conn.execute("BEGIN")
+        doc=owned(conn,user_id,document_id)
+        old=chunks(conn,user_id,document_id)
+    if doc["revision"]!=revision or doc["file_type"]=="note":
+        raise HTTPException(409,"Document unavailable for file replacement")
+    new=prepare_replacement(old,pages)
+    digest=DocumentProcessor.compute_hash(text)
+    path=Path(uploads_dir)/f"{user_id}_{uuid.uuid4().hex}{ext}"
+    created=False;committed=False
+    try:
+        try:
+            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            created=True
+            with os.fdopen(fd,"wb") as f:
+                f.write(file_bytes);f.flush();os.fsync(f.fileno())
+        except OSError:
+            raise HTTPException(500,"Failed to store replacement") from None
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current=owned(conn,user_id,document_id)
+            if current["revision"]!=revision:raise HTTPException(409,"Document changed. Reload before replacing.")
+            if conn.execute("SELECT 1 FROM documents WHERE user_id=? AND content_hash=? AND id<>?",(user_id,digest,document_id)).fetchone():
+                raise HTTPException(409,"Document already exists in your library")
+            update_chunks(conn,document_id,old,new)
+            conn.execute("""UPDATE documents SET filename=?,file_type=?,file_path=?,char_count=?,word_count=?,content_hash=?,revision=revision+1
+                WHERE id=? AND user_id=? AND revision=?""",(filename,file_type,str(path),len(text),len(text.split()),digest,document_id,user_id,revision))
+            previous=doc["file_path"]
+            shared=bool(previous and conn.execute("SELECT 1 FROM documents WHERE file_path=?",(previous,)).fetchone())
+            result=view(conn,user_id,document_id)
+        committed=True
+        # New file and index are committed first. Never follow symlinks or remove shared originals.
+        result["original_cleanup_pending"]=False
+        if previous and not shared:
+            if Path(previous).resolve().parent==Path(uploads_dir).resolve() and not Path(previous).is_symlink():
+                try:Path(previous).unlink()
+                except FileNotFoundError:pass
+                except OSError:result["original_cleanup_pending"]=True
+            else:result["original_cleanup_pending"]=True
+        return result
+    finally:
+        if created and not committed:
+            try:path.unlink()
+            except OSError:pass

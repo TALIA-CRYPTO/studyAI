@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import threading
 import time
@@ -97,6 +98,10 @@ def require_user(request: Request) -> int:
     return user_id
 
 
+def is_upload_path(path):
+    return path=="/api/documents/upload" or bool(re.fullmatch(r"/api/documents/[0-9]+/replace",path))
+
+
 class SecurityMiddleware:
     """Limit bytes before parsing, reject cross-origin mutations, send security headers."""
     def __init__(self, app):
@@ -106,7 +111,7 @@ class SecurityMiddleware:
         slots = None
         if scope["type"] == "http" and scope["method"] == "POST":
             path=scope.get("path")
-            if path=="/api/documents/upload":
+            if is_upload_path(path):
                 slots=_upload_slots
             elif path in ("/api/auth/register","/api/auth/login"):
                 slots=_auth_slots
@@ -157,13 +162,13 @@ class SecurityMiddleware:
                     expected = os.getenv("STUDYAI_ORIGIN") or (scope.get("scheme","http") + "://" + headers.get(b"host",b"").decode("latin1"))
                     if origin.decode("latin1") != expected:
                         return await reject(403, "Cross-origin request rejected")
-            if path=="/api/documents/upload" and method=="POST":
+            if is_upload_path(path) and method=="POST":
                 try:
                     await run_in_threadpool(session_user,Request(scope))
                 except HTTPException as exc:
                     return await reject(exc.status_code,exc.detail)
             if method in ("POST","PUT","PATCH"):
-                limit = MAX_BODY if path == "/api/documents/upload" else MAX_JSON
+                limit = MAX_BODY if is_upload_path(path) else MAX_JSON
                 raw_length = headers.get(b"content-length")
                 try:
                     if raw_length is not None and (int(raw_length)<0 or int(raw_length)>limit):
