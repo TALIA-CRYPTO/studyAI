@@ -17,6 +17,7 @@ class OperationsTests(unittest.TestCase):
                 with database.get_db() as c:
                     c.execute("INSERT INTO users VALUES (1,'synthetic','synthetic-placeholder')")
                     c.execute("INSERT INTO documents(id,user_id,title,file_type,file_path) VALUES(1,1,'Synthetic','txt',?)",(str(upload),))
+                    c.execute("INSERT INTO sessions VALUES('synthetic-hash',1,12345)")
                     c.execute("INSERT INTO document_chunks(id,document_id,chunk_index,content) VALUES(1,1,0,'Synthetic text.')")
                     c.execute("INSERT INTO questions(id,user_id,question,answer) VALUES(1,1,'Synthetic?','Synthetic.')")
                     c.execute("INSERT INTO answer_feedback VALUES(1,'helpful',1)")
@@ -27,6 +28,7 @@ class OperationsTests(unittest.TestCase):
                 with sqlite3.connect(restore/'studyai.db') as c:
                     for table in ('users','documents','document_chunks','questions','answer_feedback','review_cards'):
                         self.assertEqual(c.execute('SELECT count(*) FROM '+table).fetchone()[0],1)
+                    self.assertEqual(c.execute('SELECT count(*) FROM sessions').fetchone()[0],0)
                     self.assertEqual(Path(c.execute('SELECT file_path FROM documents').fetchone()[0]),restore/'uploads'/'synthetic.txt')
                 self.assertEqual((restore/'uploads'/'synthetic.txt').read_text(),'Synthetic text.')
                 with self.assertRaises(ValueError): operations.restore(backup,restore)
@@ -76,3 +78,14 @@ class OperationsTests(unittest.TestCase):
                 list(pool.map(request,range(12)))
         finally:
             case.doCleanups()
+
+    def test_private_directory_and_storage_monitor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            status=operations.storage_status(root)
+            self.assertGreater(status["free_bytes"],0)
+            self.assertGreaterEqual(status["total_bytes"],status["free_bytes"])
+            if os.name=="posix":
+                root.chmod(0o755)
+                with patch.dict(os.environ,{"STUDYAI_ORIGIN":"https://study.example","STUDYAI_INSECURE_HTTP":"0"}):
+                    with self.assertRaises(ValueError):operations.preflight(root)
