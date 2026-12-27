@@ -235,94 +235,56 @@ The server independently validates every selected quote and constructs the answe
         relevance=round(max((e.chunk["score"] for e in evidence),default=0.0),2)
         return AnswerResult(cls.render_evidence(evidence),model,relevance,evidence)
 
-    @classmethod
-    def generate_summary(cls, title: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Generates a structured summary with key takeaways from chunks."""
-        all_text = " ".join([c["content"] for c in chunks[:10]])
-        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", all_text) if len(s.strip()) > 30]
+    @staticmethod
+    def study_sentences(chunks):
+        seen=set()
+        for chunk in chunks:
+            for quote in sentences(chunk["content"]):
+                key=quote.casefold()
+                if len(quote)>=12 and key not in seen and not quote.startswith("#") and not looks_like_instruction(quote):
+                    seen.add(key)
+                    yield quote,chunk["page_number"]
 
-        overview = sentences[0] if sentences else f"Overview of {title}."
-        if len(sentences) > 1:
-            overview += " " + sentences[1]
-
-        key_points = []
-        for s in sentences[2:7]:
-            if not any(k in s.lower() for k in ["table of contents", "chapter", "page", "copyright"]):
-                key_points.append(s)
-
-        if not key_points and sentences:
-            key_points = sentences[:4]
-
-        return {
-            "title": title,
-            "summary": overview,
-            "key_points": key_points or ["Comprehensive notes covering core concepts and examples."]
-        }
+    @staticmethod
+    def sample(items, count):
+        if len(items)<=count:
+            return items
+        return [items[round(i*(len(items)-1)/(count-1))] for i in range(count)]
 
     @classmethod
-    def generate_flashcards(cls, title: str, chunks: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-        """Generates active-recall flashcard pairs from chunks."""
-        cards = []
-        for c in chunks:
-            paragraphs = c["content"].split("\n\n")
-            for p in paragraphs:
-                p = p.strip()
-                # Check for definition pattern: "Term is/are ..." or "Term: ..."
-                colon_match = re.match(r"^([A-Z][a-zA-Z0-9\s]{2,30})\s*:\s*(.+)$", p)
-                is_match = re.match(r"^([A-Z][a-zA-Z0-9\s]{2,30})\s+(?:is|are|refers to|represents)\s+(.+)$", p, re.IGNORECASE)
-
-                if colon_match:
-                    term, defn = colon_match.groups()
-                    cards.append({
-                        "question": f"What is {term.strip()}?",
-                        "answer": defn.strip(),
-                        "hint": f"Document: {title}, Page {c['page_number']}"
-                    })
-                elif is_match:
-                    term, defn = is_match.groups()
-                    cards.append({
-                        "question": f"Explain the concept of {term.strip()}.",
-                        "answer": f"{term.strip()} {defn.strip()}",
-                        "hint": f"Key concept from {title}"
-                    })
-
-                if len(cards) >= 10:
-                    break
-            if len(cards) >= 10:
-                break
-
-        # Fallback if no exact patterns matched
-        if not cards and chunks:
-            for i, c in enumerate(chunks[:6], 1):
-                sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", c["content"]) if len(s.strip()) > 20]
-                if sentences:
-                    cards.append({
-                        "question": f"Key concept from Section {i} of {title}:",
-                        "answer": sentences[0],
-                        "hint": f"Page {c['page_number']}"
-                    })
-
-        return cards
+    def generate_summary(cls, title, chunks):
+        excerpts=list(cls.study_sentences(chunks))
+        overview=" ".join(q for q,_ in cls.sample(excerpts,2))
+        return {"title":title,"summary":overview or "No usable text was found.",
+                "key_points":[q for q,_ in cls.sample(excerpts,7)]}
 
     @classmethod
-    def generate_quiz(cls, title: str, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Generates multiple-choice quiz questions with explanations."""
-        quiz = []
-        for i, c in enumerate(chunks[:5], 1):
-            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", c["content"]) if len(s.strip()) > 30]
-            if len(sentences) >= 2:
-                correct_fact = sentences[0]
-                q_text = f"According to '{title}', which of the following statements is accurate?"
+    def generate_flashcards(cls, title, chunks):
+        cards=[]
+        for quote,page in cls.study_sentences(chunks):
+            match=re.match(r"^([\w ]{3,30}?)(?:\s*:\s*|\s+(?:is|are|refers to|represents)\s+)",quote,re.I)
+            if match:
+                term=match.group(1).strip()
+                cards.append({"question":f"Explain {term}.","answer":quote,"hint":f"Page {page}"})
+        return cls.sample(cards,10)
 
-                quiz.append({
-                    "question": q_text,
-                    "options": [
-                        {"id": "A", "text": correct_fact},
-                        {"id": "B", "text": "This mechanism is entirely managed by hardware with no OS intervention."},
-                        {"id": "C", "text": "This concept has been deprecated in modern computer systems."},
-                        {"id": "D", "text": "None of the above statements are supported by the notes."}
-                    ],
-                    "correct_option_id": "A",
-                    "explanation": f"Source: {title} (Page {c['page_number']}). {correct_fact}"
-                })
+    @classmethod
+    def generate_quiz(cls, title, chunks):
+        excerpts=list(cls.study_sentences(chunks))
+        vocabulary=list(dict.fromkeys(word for quote,_ in excerpts for word in terms(quote) if len(word)>=4))
+        quiz=[]
+        for quote,page in cls.sample(excerpts,8):
+            match=next((m for m in re.finditer(r"\b[^\W\d_]{4,}\b",quote) if m.group().casefold() in vocabulary),None)
+            if not match: continue
+            correct=match.group()
+            alternatives=[word for word in vocabulary if word!=correct.casefold() and word not in terms(quote)]
+            if len(alternatives)<3: continue
+            # Cloze options are words from the source, not fabricated factual statements.
+            choices=alternatives[:3]
+            pos=len(quiz)%4
+            choices.insert(pos,correct)
+            quiz.append({"question":"Complete this excerpt exactly: "+quote[:match.start()]+"____"+quote[match.end():],
+                         "options":[{"id":chr(65+i),"text":word} for i,word in enumerate(choices)],
+                         "correct_option_id":chr(65+pos),
+                         "explanation":f"Source: {title} (Page {page}). {quote}"})
         return quiz

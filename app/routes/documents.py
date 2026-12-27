@@ -318,7 +318,7 @@ async def summarize_document(document_id: int, user_id: int = Depends(require_us
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC LIMIT 10",
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC",
             (document_id,user_id)
         )
         chunks = cursor.fetchall()
@@ -344,7 +344,7 @@ async def flashcards_document(document_id: int, user_id: int = Depends(require_u
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC LIMIT 15",
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC",
             (document_id,user_id)
         )
         chunks = cursor.fetchall()
@@ -369,7 +369,7 @@ async def quiz_document(document_id: int, user_id: int = Depends(require_user)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         cursor.execute(
-            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC LIMIT 10",
+            "SELECT content, page_number, chunk_index FROM document_chunks WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents d WHERE d.id=document_chunks.document_id AND d.user_id=?) ORDER BY chunk_index ASC",
             (document_id,user_id)
         )
         chunks = cursor.fetchall()
