@@ -1,7 +1,7 @@
-import json
 from typing import Dict, Any
 from fastapi import APIRouter, Depends
 from app.database import get_db
+from app.services.history import current_sources
 from app.security import require_user
 from app.providers import configured_providers, user_preference
 from app.schemas import DashboardStats, DocumentOut, QuestionHistoryItem, SourceCitation, SettingsUpdate
@@ -66,12 +66,7 @@ async def get_dashboard_stats(user_id: int = Depends(require_user)):
         q_rows = cursor.fetchall()
         recent_qs = []
         for qr in q_rows:
-            sources = []
-            if qr["sources"]:
-                try:
-                    sources = [SourceCitation(**item) for item in json.loads(qr["sources"])]
-                except Exception:
-                    pass
+            sources = current_sources(conn,user_id,qr["sources"])
             recent_qs.append(QuestionHistoryItem(
                 id=qr["id"],
                 question=qr["question"],

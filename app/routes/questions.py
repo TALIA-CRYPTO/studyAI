@@ -9,6 +9,7 @@ from app.schemas import (
 )
 from app.services.search import SearchService
 from app.services.ai import AIService
+from app.services.history import current_sources
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -86,14 +87,7 @@ async def list_question_history(limit: int = Query(50,ge=1,le=100), user_id: int
 
         history = []
         for r in rows:
-            sources_raw = r["sources"]
-            sources = []
-            if sources_raw:
-                try:
-                    data = json.loads(sources_raw)
-                    sources = [SourceCitation(**item) for item in data]
-                except Exception:
-                    sources = []
+            sources = current_sources(conn,user_id,r["sources"])
 
             history.append(QuestionHistoryItem(
                 id=r["id"],
