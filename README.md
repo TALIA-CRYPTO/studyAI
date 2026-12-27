@@ -234,3 +234,62 @@ python test_api.py
 ```
 
 Use both Phase 4C flags and all Phase 4A/B flags for comparison with the Phase 4B original and expanded synthetic benchmarks. Feedback and review features do not alter retrieval, generation, citations or model costs. Absolute latency varies by machine and load. Real student data, actual learning outcomes, live cloud service behavior and production deployment were not tested.
+
+## Phase 4D: operational recovery, evidence refinement, bounded retrieval, editing and dashboard
+
+SQLite remains the only database. All new runtime behaviors are independently opt-in except the additive document-revision migration and citation revalidation. No new runtime packages or paid services were added.
+
+| Flag | Purpose |
+| --- | --- |
+| `STUDYAI_PRODUCTION_PREFLIGHT=1` | Reject insecure production settings; include aggregate disk capacity in Phase 4A monitoring |
+| `STUDYAI_EVIDENCE_REFINEMENT=1` | With Phase 4B semantic/strict flags, recognize explicit arithmetic formulas and prefer distinct evidence for equally matching facets |
+| `STUDYAI_BOUNDED_RETRIEVAL=1` | With Phase 4B semantic hybrid mode, stream scoped rows and retain only top-k and facet champions |
+| `STUDYAI_DOCUMENT_EDITING=1` | Edit existing notes and metadata, replace uploaded files and incrementally update chunks |
+| `STUDYAI_PERSONAL_DASHBOARD=1` | Show private feedback, review progress, recent cards and suggested next action |
+
+### Operator backup and restore (offline)
+
+Stop **all** app workers before backup or restore. These utilities are intentionally CLI-only, never web endpoints. On a trusted machine with access to the private data directory:
+
+```bash
+python -m app.services.operations check /private/studyai-data
+python -m app.services.operations backup /private/studyai-data /private/backups/studyai-2026-12-27
+python -m app.services.operations restore /private/backups/studyai-2026-12-27 /private/studyai-restored
+```
+
+Backup destination and restore destination must be new directories with existing trusted parents, outside the source. A backup uses SQLite's backup API (including committed WAL data), copies referenced upload originals and creates a SHA-256 manifest. It rejects missing or out-of-directory originals, symlinks, integrity/foreign-key errors and incomplete backups. Restore verifies checksums and integrity, rewrites original-file paths into the new data directory, and invalidates old sessions. It never overwrites an active data directory. Successful recovery includes accounts, documents/chunks, history, ratings and review state. The SHA-256 manifest detects accidental corruption, not malicious tampering by someone who can rewrite both the manifest and files. Protect and encrypt backups externally, retain them under an operator-approved policy and test restoration before switching the application's data directory. There is no unattended backup scheduler, automatic retention/deletion, or production cutover.
+
+`STUDYAI_PRODUCTION_PREFLIGHT=1` requires an exact HTTPS origin, secure cookies, `WEB_CONCURRENCY=1` (or unset), a private non-symlink data directory (POSIX permissions exclude group/other), and at least 64 MiB free. It does not inspect a reverse proxy or detect every way to launch multiple workers; the operator must still enforce HTTPS and one worker. With monitoring enabled it emits aggregate free/total disk bytes without paths or content; there is no continuous write quota or alert delivery. Synthetic backup/restore, corruption rejection, abrupt uncommitted SQLite-write rollback and concurrent two-account requests are tested.
+
+### Evaluation and retrieval
+
+The 24- and 100-question Phase 4C benchmarks remain unchanged. `python -m tests.evaluate_independent /tmp/independent30.json` adds 30 synthetic cases across astronomy, ecology and electronics, authored in this phase (not a blind third-party benchmark). Formula detection requires explicit equality and arithmetic cues, with matching subject terms for formula requests; it never computes missing values. Equal-coverage multi-facet candidates prefer distinct relevant passages. This remains an extractive heuristic, not a general semantic reasoning model. Unanswerable and adversarial safeguards remain enabled.
+
+`python -m tests.evaluate_search_scale /tmp/scale.json` compares exact rankings, median time and Python allocation peaks for 100, 1,000 and 5,000 synthetic owned chunks. Bounded retrieval avoids loading unused embeddings and full ranked results; it retains global top-k plus up to four facet champions, with a bounded request-local metadata cache. It still scores the whole owner/category/document-scoped corpus; it is not constant-time, and it does not implement FTS indexing. FTS5 was available in the test SQLite build, but an FTS-only prefilter could drop concept matches. No production reindex or cross-user cache is introduced. Measured allocation peaks exclude SQLite/native allocations, and timings vary with machine/load.
+
+### Editing and incremental indexing
+
+Startup transactionally adds `documents.revision INTEGER NOT NULL DEFAULT 0` if missing; prior document and chunk data are not rewritten. Back up first; no production migration was performed.
+
+Authenticated `GET/PATCH /api/documents/{id}/edit` reads and updates the current revision. PATCH accepts revision plus optional title, category, tags and note content. An unchanged edit is a no-op. Legacy notes that cannot be exactly reconstructed from their indexed windows/hash offer metadata editing only. Uploaded files support authenticated multipart `POST /api/documents/{id}/replace` with file and revision using the original validated PDF/TXT/MD parsing and body limits. Replacement is explicit and does not silently apply unsaved metadata. Edit and replacement mutations have a 10/min account limit, plus existing authentication, CSRF and upload controls. Stale concurrent writes return 409.
+
+The index keeps identical chunks at the same location and reuses valid embeddings for unchanged content; changed chunks receive new identities. Changed/deleted evidence invalidates historical citations rather than silently pointing them at new text. Existing answer text is retained as history. Flashcards with an exact surviving source sentence keep their schedules; absent evidence removes the card through cascade. A replacement file is written and flushed before the SQLite commit; only afterward is an unshared original in the private upload directory removed. A crash can leave an orphan file; cleanup remains separately operator-approved. The UI warns before replacing a file or editing note content.
+
+### Personal study dashboard
+
+`GET /api/stats` now optionally returns a per-account `study_dashboard` snapshot. It shows due/reviewed/difficult cards, subject progress, up to five recently reviewed cards and five recent categorical feedback entries, plus a deterministic suggested next action. It respects feedback and review flags, uses only existing private records and does not infer mastery or retain new personal analytics. Counts represent distinct cards' latest state; “today” uses UTC. It is not a study calendar, reminder service or full review-event log.
+
+### Reproduce Phase 4D verification
+
+```bash
+python -m unittest discover -s tests -v
+python test_api.py
+node tests/frontend_security.cjs
+python -m unittest tests.browser_security tests.browser_sources tests.browser_learning -v
+python -m tests.evaluate_rag /path/to/studyai_phase3_evaluation.json /tmp/original24.json
+python -m tests.evaluate_expanded /tmp/expanded100.json
+python -m tests.evaluate_independent /tmp/independent30.json
+python -m tests.evaluate_search_scale /tmp/scale.json
+```
+
+Run comparisons with all Phase 4A–4C switches and the relevant Phase 4D flags. The fresh environment lacked a working Chromium binary, and the download was blocked, so the two new UI scenarios (note editing and personalized dashboard) and previous browser scenarios must be run on a browser-equipped machine before deployment. The available pypdf version differed from the locked version; install the pinned closure and repeat security/PDF verification before releasing. Production infrastructure, live cloud providers, real student data, retention outcomes, and sustained multi-worker/large-scale load were not tested.
