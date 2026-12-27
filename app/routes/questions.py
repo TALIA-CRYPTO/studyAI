@@ -20,72 +20,52 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
     if not question_text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Question cannot be empty.")
 
+    # Release SQLite before awaiting a potentially slow external provider.
     with get_db() as conn:
-        cursor = conn.cursor()
-        provider, api_key = resolve_provider(conn, user_id, payload.provider)
+        provider, api_key = resolve_provider(conn,user_id,payload.provider)
         if provider != "local_simulated":
             rate_limit("cloud:global",60,3600)
-
-        # Retrieve top relevant chunks from knowledge base
         retrieved_chunks = await SearchService.search_chunks(
-            conn=conn,
-            query=question_text,
-            user_id=user_id,
-            document_id=payload.document_id,
-            category=payload.category,
-            top_k=payload.top_k or 4,
-            mode="hybrid"
-        )
+            conn=conn,query=question_text,user_id=user_id,
+            document_id=payload.document_id,category=payload.category,
+            top_k=payload.top_k,mode="hybrid")
 
-        # Bound per-request context for legacy documents as well as new uploads.
-        retrieved_chunks = [dict(c,content=c["content"][:2000]) for c in retrieved_chunks[:6]]
+    result=await AIService.answer_question(question_text,retrieved_chunks,provider,api_key)
 
-        # Generate AI answer with sources
-        answer_text, model_name, confidence = await AIService.answer_question(
-            question=question_text,
-            retrieved_chunks=retrieved_chunks,
-            provider=provider,
-            api_key=api_key
-        )
-
-        # Format sources
-        sources_list = [
-            SourceCitation(
-                document_id=c["document_id"],
-                document_title=c["document_title"],
-                chunk_id=c["chunk_id"],
-                chunk_index=c["chunk_index"],
-                page_number=c["page_number"],
-                score=c["score"],
-                snippet=c["snippet"]
-            )
-            for c in retrieved_chunks[:4]
-        ]
-        sources_json = json.dumps([s.model_dump() for s in sources_list])
-
-        # Save to question history
-        cursor.execute(
-            """
-            INSERT INTO questions (user_id, question, answer, sources, model_used)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (user_id, question_text, answer_text, sources_json, model_name)
-        )
-        question_id = cursor.lastrowid
-
-        cursor.execute("SELECT created_at FROM questions WHERE id = ?", (question_id,))
-        row = cursor.fetchone()
-        created_at_str = str(row["created_at"]) if row else ""
-
+    with get_db() as conn:
+        # Revalidate evidence under the write lock: a document may have been
+        # deleted or changed while generation was running.
+        conn.execute("BEGIN IMMEDIATE")
+        evidence=result.evidence
+        for item in evidence:
+            row=conn.execute("""SELECT c.content FROM document_chunks c
+                JOIN documents d ON d.id=c.document_id
+                WHERE c.id=? AND d.user_id=? AND c.document_id=?""",
+                (item.chunk["chunk_id"],user_id,item.chunk["document_id"])).fetchone()
+            if not row or item.quote not in row["content"]:
+                evidence=[]
+                break
+        answer=AIService.render_evidence(evidence)
+        unique={}
+        for item in evidence:
+            c=item.chunk
+            if c["chunk_id"] not in unique:
+                unique[c["chunk_id"]]=SourceCitation(
+                    document_id=c["document_id"],document_title=c["document_title"],
+                    chunk_id=c["chunk_id"],chunk_index=c["chunk_index"],
+                    page_number=c["page_number"],score=c["score"],snippet=item.quote)
+            elif item.quote not in unique[c["chunk_id"]].snippet:
+                unique[c["chunk_id"]].snippet += "\n"+item.quote
+        sources=list(unique.values())
+        cursor=conn.execute("""INSERT INTO questions(user_id,question,answer,sources,model_used)
+            VALUES(?,?,?,?,?)""",(user_id,question_text,answer,
+            json.dumps([source.model_dump() for source in sources]),result.model))
+        question_id=cursor.lastrowid
+        row=conn.execute("SELECT created_at FROM questions WHERE id=? AND user_id=?",(question_id,user_id)).fetchone()
         return QuestionResponse(
-            id=question_id,
-            question=question_text,
-            answer=answer_text,
-            sources=sources_list,
-            confidence=confidence,
-            model_used=model_name,
-            created_at=created_at_str
-        )
+            id=question_id,question=question_text,answer=answer,sources=sources,
+            confidence=round(max((s.score for s in sources),default=0.0),2),
+            model_used=result.model,created_at=str(row["created_at"]))
 
 
 @router.get("", response_model=List[QuestionHistoryItem])
