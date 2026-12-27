@@ -1,4 +1,4 @@
-import os
+import asyncio
 import re
 import json
 import math
@@ -53,57 +53,65 @@ The server independently validates every selected quote and constructs the answe
                             "page": c["page_number"], "untrusted_text": content})
         return json.dumps({"question":question[:4000],"untrusted_sources":sources},ensure_ascii=False)
 
-    @classmethod
-    async def call_gemini(cls, prompt: str, api_key: str, system_prompt: str = "") -> Optional[str]:
-        """Calls Google Gemini API."""
+    @staticmethod
+    async def _post_json(url, payload, headers):
+        # Bound wall time, including backoff. Never retry an ambiguous read/write timeout.
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
-            payload = {
-                "contents": [
-                    {"role": "user", "parts": [{"text": prompt}]}
-                ],
-                "system_instruction":{"parts":[{"text":system_prompt or cls.SYSTEM_PROMPT}]},
-                "generationConfig": {
-                    "temperature": 0.3,
-                    "maxOutputTokens": 1024
-                }
-            }
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                res = await client.post(url, json=payload,headers={"x-goog-api-key":api_key})
-                if res.status_code == 200:
-                    data = res.json()
-                    candidates = data.get("candidates", [])
-                    if candidates:
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            return parts[0].get("text", "")
-        except Exception:
-            pass
+            async with asyncio.timeout(20):
+                async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3)) as client:
+                    for attempt in range(2):
+                        try:
+                            response = await client.post(url, json=payload, headers=headers)
+                        except (httpx.ConnectError, httpx.ConnectTimeout):
+                            if attempt: return None
+                        else:
+                            if response.status_code == 200:
+                                data = response.json()
+                                return data if isinstance(data, dict) else None
+                            if attempt or response.status_code not in (429, 502, 503, 504):
+                                return None
+                            # Do not retry when the provider asks for a longer wait.
+                            retry_after = response.headers.get("Retry-After")
+                            if retry_after:
+                                try:
+                                    delay = float(retry_after)
+                                except ValueError:
+                                    return None
+                                if not 0 <= delay <= 1:
+                                    return None
+                                await asyncio.sleep(delay)
+                                continue
+                        await asyncio.sleep(.2)
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return None
         return None
 
     @classmethod
-    async def call_openai(cls, prompt: str, api_key: str, system_prompt: str = "") -> Optional[str]:
-        """Calls OpenAI API."""
+    async def call_gemini(cls, prompt, api_key, system_prompt=""):
+        data = await cls._post_json(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent",
+            {"contents":[{"role":"user","parts":[{"text":prompt}]}],
+             "system_instruction":{"parts":[{"text":system_prompt or cls.SYSTEM_PROMPT}]},
+             "generationConfig":{"temperature":.3,"maxOutputTokens":1024}},
+            {"x-goog-api-key":api_key})
         try:
-            url = "https://api.openai.com/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {api_key}"}
-            payload = {
-                "model": "gpt-4o-mini",
-                "messages": [
-                    {"role": "system", "content": system_prompt or cls.SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.3,
-                "max_tokens": 1024
-            }
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                res = await client.post(url, headers=headers, json=payload)
-                if res.status_code == 200:
-                    data = res.json()
-                    return data["choices"][0]["message"]["content"]
-        except Exception:
-            pass
-        return None
+            output=data["candidates"][0]["content"]["parts"][0]["text"]
+            return output if isinstance(output,str) else None
+        except (TypeError,KeyError,IndexError):
+            return None
+
+    @classmethod
+    async def call_openai(cls, prompt, api_key, system_prompt=""):
+        data = await cls._post_json(
+            "https://api.openai.com/v1/chat/completions",
+            {"model":"gpt-4o-mini","messages":[{"role":"system","content":system_prompt or cls.SYSTEM_PROMPT},
+                 {"role":"user","content":prompt}],"temperature":.3,"max_tokens":1024},
+            {"Authorization":f"Bearer {api_key}"})
+        try:
+            output=data["choices"][0]["message"]["content"]
+            return output if isinstance(output,str) else None
+        except (TypeError,KeyError,IndexError):
+            return None
 
     looks_like_instruction = staticmethod(looks_like_instruction)
 
