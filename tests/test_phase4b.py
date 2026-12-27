@@ -143,3 +143,35 @@ class Phase4BTests(unittest.TestCase):
             result=self.ask("Compare the current and older compiler output.")
             self.assertEqual({a,b},{s["document_id"] for s in result["sources"]})
             self.assertIn("may disagree",result["answer"])
+
+    def test_abstains_when_requested_measurement_not_in_excerpt(self):
+        self.note("Geometry","For a triangle, the area equals half the base multiplied by its height.")
+        self.note("Physics","Force equals mass multiplied by acceleration.")
+        with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1"}):
+            for question in ("What is the triangle height in centimetres?","What is the object's mass in kilograms?"):
+                result=self.ask(question)
+                self.assertEqual(result["sources"],[])
+                self.assertIn("couldn't find enough information",result["answer"])
+
+    def test_accepts_supported_explicit_measurement_and_rejects_wrong_entity(self):
+        a=self.note("Measurements","The synthetic Prism beam length is 12 centimetres.")
+        self.note("Distractor","The synthetic Onyx beam length is 18 centimetres.")
+        with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1"}):
+            answer=self.ask("What is the Prism beam length in centimetres?")
+            self.assertIn("12 centimetres",answer["answer"])
+            self.assertEqual({s["document_id"] for s in answer["sources"]},{a})
+            self.assertFalse(self.ask("What is the Topaz beam length in centimetres?")["sources"])
+
+    def test_polarity_and_missing_numeric_values_fail_closed(self):
+        self.note("Policy","The synthetic editor allows automatic backups.")
+        self.note("Math","The perimeter of a rectangle equals the sum of its sides.")
+        with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1"}):
+            self.assertFalse(self.ask("What does the editor not allow?")["sources"])
+            self.assertFalse(self.ask("How many centimetres is the perimeter of a rectangle?")["sources"])
+
+    def test_multifacet_measurements_require_matching_units_per_facet(self):
+        self.note("Lab A","The synthetic Prism beam length is 12 centimetres.")
+        self.note("Lab B","The synthetic Prism beam mass is proportional to its volume.")
+        with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1","STUDYAI_MULTI_DOCUMENT":"1"}):
+            result=self.ask("What is the Prism beam length in centimetres and what is its mass in kilograms?")
+            self.assertEqual(result["sources"],[])
