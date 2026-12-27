@@ -105,3 +105,51 @@ python -m tests.evaluate_rag /path/to/studyai_phase2_evaluation.json /path/to/st
 ## Remaining limitations
 
 The offline engine deliberately extracts rather than fabricating synthesized answers; lexical heuristics may miss paraphrases, ambiguous concepts, multi-hop questions, and nuanced negation. Extractive support does not prove the document itself is true. Scanned PDFs and complex layout/table extraction are unsupported or imperfect. Previously stored chunks retain their original boundaries until an explicitly approved reindex; normalized duplicate hashes still ignore case and whitespace. Historical answers from earlier versions may contain unsupported claims; they are not rewritten. Cloud model availability, actual latency/cost, large-corpus load, crash recovery and multi-process behavior require separate validation. No URL ingestion or external retrieval cache is implemented. SQLite and per-process limiters must be reassessed before scaling horizontally. Phase 4 features require separate approval.
+
+## Phase 4A: opt-in evaluation, citation verification, operational monitoring
+
+### Expanded evaluation (no application flag needed)
+
+Run `python -m tests.evaluate_expanded /tmp/expanded.json` to evaluate 100 authored synthetic questions using a separate temporary SQLite database, real authentication and quotas, and local retrieval only (top-k=4). The suite has 70 development cases and 30 disjoint-topic held-out cases; use the development split for tuning and the held-out split for evaluation. The held-out fixture is visible in the repository, not a secret independent test set.
+
+The suite includes direct, paraphrased, multi-document, contradictory, unanswerable, prompt-injection, long-document, and foreign-account cases, plus explicit direct-ID access checks. The largest workload has about 1,300 chunks. Expected facts and sources are authored, not inferred from model outputs. All required facts must be present in retrieved and cited exact excerpts; every rendered evidence line and citation is checked for exact text and metadata. Unexpected sources are reported relative to the annotated expected set (a conflicting source is not necessarily irrelevant). This is strict extractive evidence coverage, not human semantic grading, and the benchmark does not establish real-world accuracy or PDF layout/OCR quality. All fixtures are synthetic notes; no real student data, external AI, or production reindexing is used. Timings are in-process endpoint times, sensitive to machine load.
+
+Continue to rerun the original 24-case benchmark for backward compatibility:
+
+```bash
+python -m tests.evaluate_rag /path/to/studyai_phase3_evaluation.json /tmp/original24.json
+python -m unittest tests.test_evaluation -v
+```
+
+### Interactive source verification
+
+Set `STUDYAI_SOURCE_VERIFICATION=1` (disabled unless explicitly enabled). Chat's inline source labels and citation buttons open a keyboard-accessible read-only excerpt viewer. The server verifies the saved question belongs to the caller, the chunk was actually cited in the answer, and every cited quote still exists in the current owned chunk. It returns the document title, page, chunk index and up to four exact quotes, each with at most 400 characters of surrounding context on either side within that chunk. Each quote is bounded to 2,000 characters. All document text is rendered as text, not HTML. Unavailable, deleted, uncited, mismatched or unowned sources return the same generic 404. Historical answers from before explicit used-citation markers may not be verifiable; citations removed from history appear unavailable rather than silently linking to other text.
+
+API: authenticated `GET /api/questions/{question_id}/sources/{chunk_id}`. Question responses and history include the additive boolean `source_verification_enabled` for the UI. Nothing new is stored. Disable the flag to retain the existing document-inspection behavior.
+
+### Performance and reliability monitoring
+
+Set `STUDYAI_MONITORING=1` (disabled unless explicitly enabled). The server writes a periodic structured aggregate `studyai_metrics` entry to the operator's Uvicorn error log at INFO level, and a final snapshot at graceful shutdown. Control cadence via `STUDYAI_MONITORING_INTERVAL_SECONDS` (default 60, clamped to 10–3600). Enable or disable both flags with normal environment configuration before starting the process:
+
+```bash
+STUDYAI_SOURCE_VERIFICATION=1 STUDYAI_MONITORING=1 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log --limit-concurrency 32
+```
+
+Telemetry contains:
+- Fixed request classes (question, search, note, upload) and status-group counts, including failed/aborted operations.
+- Retrieval, generation and whole-request timings, with cumulative counts and median/p95 over the most recent 512 observations per timing class.
+- Committed answers, abstentions, SQLite contention/errors, cloud fallbacks, provider POST attempts/retries, responses, failures, timeouts, and provider-reported input/output token totals.
+- Process peak RSS on supported Linux/macOS systems (not per-request memory or PDF child-process memory); unavailable on unsupported platforms.
+- Estimated external model cost in USD. Zero when no provider POSTs occurred; null when usage or price is unknown, including failed attempts that may incur charges. Optional operator-configured prices per million tokens: `STUDYAI_OPENAI_INPUT_USD_PER_MILLION`, `STUDYAI_OPENAI_OUTPUT_USD_PER_MILLION`, `STUDYAI_GEMINI_INPUT_USD_PER_MILLION`, `STUDYAI_GEMINI_OUTPUT_USD_PER_MILLION`. Estimation uses reported tokens and configured prices, not authoritative billing, cached-token discounts, or pricing discovery.
+
+Metrics are in-memory, process-local, reset on restart, and bounded (fixed labels, at most 512 timing samples per class). There is no metrics HTTP endpoint, external collector, persistence or per-user labels. Keep operator logs private and disable access logs as shown; URLs, request bodies, prompts, raw exceptions, cookies, secrets, user IDs, document text, and filenames are not included in telemetry. Multi-worker aggregation, real cloud billing and production concurrency remain untested.
+
+Run the new regression checks with:
+
+```bash
+python -m unittest discover -s tests -v
+python -m unittest tests.browser_security tests.browser_sources -v
+node tests/frontend_security.cjs
+```
+
+The 100-case suite reveals weaknesses that the original 24 direct-heavy cases did not expose (especially paraphrases, multi-document evidence and conflicting claims). Phase 4A intentionally leaves retrieval and generation policy unchanged; use these measurements to propose Phase 4B rather than tuning to the held-out set.
