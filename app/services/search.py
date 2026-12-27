@@ -1,6 +1,8 @@
 import re
 import json
 import sqlite3
+from collections import Counter
+from app.services.text_relevance import academic_question, question_terms, terms
 from typing import List, Dict, Any, Optional
 from app.services.embeddings import EmbeddingService
 
@@ -10,41 +12,22 @@ class SearchService:
 
     @staticmethod
     def _calculate_lexical_score(query: str, text: str, title: str = "", tags: str = "") -> float:
-        """Calculates lexical relevance score based on token frequency and term coverage."""
-        query_words = [w.lower() for w in re.findall(r"\b\w+\b", query) if len(w) > 1]
+        """Match whole normalized content terms rather than substrings or stopwords."""
+        query_words = question_terms(query)
         if not query_words:
             return 0.0
-
-        text_lower = text.lower()
-        title_lower = title.lower()
-        tags_lower = tags.lower()
-
-        matched_terms = 0
-        total_freq = 0
-
-        for word in query_words:
-            count = text_lower.count(word)
-            if count > 0:
-                matched_terms += 1
-                total_freq += min(count, 5)  # cap frequency to prevent distortion
-
-            # Boost for title or tag match
-            if word in title_lower:
-                total_freq += 3
-            if word in tags_lower:
-                total_freq += 2
-
-        # Term coverage (what % of query words appeared)
-        coverage = matched_terms / len(query_words)
-        freq_factor = min(1.0, total_freq / (len(query_words) * 3))
-
-        score = (coverage * 0.7) + (freq_factor * 0.3)
-        return round(min(1.0, score), 4)
+        counts = Counter(terms(text))
+        title_terms,tag_terms=set(terms(title)),set(terms(tags))
+        matched=sum(w in counts for w in query_words)
+        coverage=matched/len(query_words)
+        metadata=sum(w in title_terms or w in tag_terms for w in query_words)/len(query_words)
+        frequency=sum(min(3,counts[w]) for w in query_words)/(3*len(query_words))
+        return round(min(1.0,.78*coverage+.12*frequency+.10*metadata),4)
 
     @staticmethod
     def _create_snippet(text: str, query: str, max_length: int = 250) -> str:
         """Extracts the most relevant snippet around query terms."""
-        query_words = [w.lower() for w in re.findall(r"\b\w+\b", query) if len(w) > 2]
+        query_words = question_terms(query)
         if not query_words:
             return text[:max_length] + ("..." if len(text) > max_length else "")
 
@@ -109,6 +92,8 @@ class SearchService:
             sql += " AND d.category = ?"
             params.append(category)
 
+        if not academic_question(query) or not question_terms(query):
+            return []
         cursor = conn.execute(sql, params)
         rows = cursor.fetchall()
 
@@ -116,7 +101,7 @@ class SearchService:
             return []
 
         # Generate query embedding for semantic comparison
-        query_vector = EmbeddingService.get_local_embedding(query)
+        query_vector = EmbeddingService.get_local_embedding(" ".join(question_terms(query)))
 
         scored_results = []
         for row in rows:
@@ -129,10 +114,11 @@ class SearchService:
 
             # Semantic score
             semantic_score = 0.0
-            if row["embedding"]:
+            if mode != "lexical" and row["embedding"]:
                 try:
-                    chunk_vector = json.loads(row["embedding"])
-                    semantic_score = EmbeddingService.cosine_similarity(query_vector, chunk_vector)
+                    chunk_vector = EmbeddingService.decode_local_embedding(row["embedding"])
+                    if chunk_vector is not None:
+                        semantic_score = EmbeddingService.cosine_similarity(query_vector, chunk_vector)
                 except Exception:
                     semantic_score = 0.0
 
@@ -143,12 +129,17 @@ class SearchService:
                 combined_score = semantic_score
             else:  # hybrid
                 # Balanced hybrid score with slight bonus for high lexical matches
-                combined_score = (0.55 * semantic_score) + (0.45 * lexical_score)
+                combined_score = (0.30 * semantic_score) + (0.70 * lexical_score)
                 # Boost if exact phrase in title
-                if query.lower() in title.lower():
+                if academic_question(query).lower() in title.lower():
                     combined_score = min(1.0, combined_score + 0.15)
 
-            if combined_score > 0.05 or lexical_score > 0.1:
+            admitted = (
+                lexical_score > 0 if mode == "lexical" else
+                semantic_score > .05 if mode == "semantic" else
+                lexical_score > 0 or semantic_score > .15
+            )
+            if admitted:
                 snippet = cls._create_snippet(chunk_text, query)
                 scored_results.append({
                     "chunk_id": row["chunk_id"],
@@ -166,5 +157,5 @@ class SearchService:
                 })
 
         # Sort descending by score
-        scored_results.sort(key=lambda x: x["score"], reverse=True)
+        scored_results.sort(key=lambda x: (-x["score"],x["chunk_id"]))
         return scored_results[:top_k]
