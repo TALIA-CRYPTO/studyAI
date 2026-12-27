@@ -166,6 +166,75 @@ class FlashcardResponse(BaseModel):
     flashcards: List[FlashcardItem]
 
 
+ReviewRating = Literal["again","hard","good","easy"]
+
+
+class ReviewCard(BaseModel):
+    id: int
+    question: str
+    document_id: int
+    document_title: str
+    category: str
+    chunk_id: int
+    page_number: int
+    chunk_index: int
+    due_at: int
+    interval_days: int
+    revision: int
+    last_rating: Optional[ReviewRating] = None
+    last_review_at: Optional[int] = None
+
+
+class ReviewCardDetail(ReviewCard):
+    answer: str
+    source: SourceVerification
+
+
+class ReviewDue(BaseModel):
+    cards: List[ReviewCard]
+    as_of: int
+
+
+class ReviewDeckResult(BaseModel):
+    document_id: int
+    created: int
+    existing: int
+    total: int
+
+
+class ReviewGradeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rating: ReviewRating
+    revision: int = Field(ge=0,le=2**63-2,strict=True)
+
+
+class ReviewGradeOut(BaseModel):
+    id: int
+    rating: ReviewRating
+    due_at: int
+    interval_days: int
+    revision: int
+    reviewed_at: int
+
+
+class ReviewProgress(BaseModel):
+    total: int
+    due: int
+    reviewed: int
+    reviewed_today: int
+    difficult: int
+
+
+class SubjectProgress(ReviewProgress):
+    category: str
+
+
+class ReviewOverview(ReviewProgress):
+    subjects: List[SubjectProgress]
+    subject_count: int
+    as_of: int
+
+
 class QuizOption(BaseModel):
     id: str
     text: str

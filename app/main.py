@@ -19,6 +19,7 @@ from app.routes.documents import router as documents_router
 from app.routes.search import router as search_router
 from app.routes.questions import router as questions_router
 from app.routes.stats import router as stats_router
+from app.routes.reviews import router as reviews_router
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
@@ -252,6 +253,7 @@ app.include_router(documents_router, prefix="/api")
 app.include_router(search_router, prefix="/api")
 app.include_router(questions_router, prefix="/api")
 app.include_router(stats_router, prefix="/api")
+app.include_router(reviews_router, prefix="/api")
 
 
 # Frontend static files and SPA route

@@ -180,7 +180,7 @@ class StudyFeatureTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             responses=list(pool.map(lambda _:self.alice.post(url,json={"rating":"hard","revision":0}),range(2)))
         self.assertEqual(sorted(r.status_code for r in responses),[200,409])
-        self.assertEqual(self.alice.get(url).json()["revision"],1)
+        self.assertEqual(self.alice.get(url.removesuffix("/grade")).json()["revision"],1)
 
     def test_review_deck_has_bounded_generation_and_due_page(self):
         doc=self.note("\n".join(f"Term {i} is a distinct synthetic definition for sample number {i}." for i in range(25)))

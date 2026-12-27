@@ -122,6 +122,21 @@ def init_db():
             updated_at INTEGER NOT NULL CHECK(updated_at>=0)
         )""")
 
+        cursor.execute("""CREATE TABLE IF NOT EXISTS review_cards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chunk_id INTEGER NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+            fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64),
+            question TEXT NOT NULL CHECK(length(question) BETWEEN 1 AND 255),
+            answer TEXT NOT NULL CHECK(length(answer) BETWEEN 1 AND 2000),
+            due_at INTEGER NOT NULL CHECK(due_at>=0),
+            interval_days INTEGER NOT NULL DEFAULT 0 CHECK(interval_days BETWEEN 0 AND 365),
+            review_count INTEGER NOT NULL DEFAULT 0 CHECK(review_count>=0),
+            last_review_at INTEGER,
+            last_rating TEXT CHECK(last_rating IN ('again','hard','good','easy')),
+            UNIQUE(chunk_id,fingerprint)
+        )""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_review_cards_due ON review_cards(due_at,id)")
+
         # Create indexes for fast lookup and search
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON document_chunks(document_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_docs_category ON documents(category);")
