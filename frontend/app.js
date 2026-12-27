@@ -7,6 +7,7 @@ const API = '/api';
 // ─── State ───────────────────────────────────────────────────────────────────
 let currentTab = 'dashboard';
 let chatMessages = [];
+let signedIn = false;
 
 // ─── Utility Helpers ─────────────────────────────────────────────────────────
 
@@ -27,12 +28,15 @@ function closeModal(id) { document.getElementById(id).classList.remove('active')
 
 async function apiFetch(path, opts = {}) {
   try {
-    const res = await fetch(API + path, opts);
+    const headers = new Headers(opts.headers || {});
+    headers.set('X-StudyAI-Request', '1');
+    const res = await fetch(API + path, { ...opts, headers, credentials: 'same-origin' });
     if (!res.ok) {
+      if (res.status === 401 && signedIn) { location.reload(); }
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Request failed');
     }
-    return await res.json();
+    return res.status === 204 ? null : await res.json();
   } catch (e) {
     showToast(e.message, 'error');
     throw e;
@@ -44,16 +48,22 @@ function truncate(str, len = 120) {
   return str.length > len ? str.slice(0, len) + '...' : str;
 }
 
+// Encode every untrusted string before interpolating into HTML or attributes.
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+  }[ch]));
+}
+
 function filetypeBadge(ft) {
   const cls = ft === 'pdf' ? 'badge-pdf' : ft === 'note' ? 'badge-note' : 'badge-txt';
-  return `<span class="badge-filetype ${cls}">${ft.toUpperCase()}</span>`;
+  return `<span class="badge-filetype ${cls}">${escapeHTML(ft.toUpperCase())}</span>`;
 }
 
 // Simple markdown-to-HTML (handles headings, bold, italic, lists, blockquotes, hr, code)
 function renderMarkdown(text) {
   if (!text) return '';
-  let html = text
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  let html = escapeHTML(text)
     // headings
     .replace(/^### (.+)$/gm, '<h3>$1</h3>')
     .replace(/^## (.+)$/gm, '<h3>$1</h3>')
@@ -116,12 +126,12 @@ async function loadDashboard() {
           <td>
             <div class="doc-name-cell">
               ${filetypeBadge(d.file_type)}
-              ${truncate(d.title, 40)}
+              ${escapeHTML(truncate(d.title, 40))}
             </div>
           </td>
-          <td><span class="category-pill">${d.category}</span></td>
+          <td><span class="category-pill">${escapeHTML(d.category)}</span></td>
           <td>${d.chunk_count || 0}</td>
-          <td><button class="btn btn-sm btn-ghost" onclick="inspectDocument(${d.id})">Inspect</button></td>
+          <td><button class="btn btn-sm btn-ghost" data-action="inspect" data-doc-id="${Number(d.id)}">Inspect</button></td>
         </tr>
       `).join('');
     }
@@ -132,11 +142,11 @@ async function loadDashboard() {
       qList.innerHTML = '<div class="empty-state">No questions asked yet. Ask your first question!</div>';
     } else {
       qList.innerHTML = stats.recent_questions.map(q => `
-        <div class="question-item" onclick="switchTab('chat')">
-          <div class="q-title">"${truncate(q.question, 60)}"</div>
-          <div class="q-snippet">${truncate(q.answer, 100)}</div>
+        <div class="question-item" data-action="chat">
+          <div class="q-title">"${escapeHTML(truncate(q.question, 60))}"</div>
+          <div class="q-snippet">${escapeHTML(truncate(q.answer, 100))}</div>
           <div class="q-meta">
-            <span>${q.created_at}</span>
+            <span>${escapeHTML(q.created_at)}</span>
             <span class="q-sources-count">${q.sources.length} source(s)</span>
           </div>
         </div>
@@ -159,7 +169,7 @@ function populateCategorySelects(cats) {
     // Only repopulate if we have categories
     if (cats && cats.length > 0) {
       el.innerHTML = '<option value="All">All Categories</option>' +
-        cats.map(c => `<option value="${c}">${c}</option>`).join('');
+        cats.map(c => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('');
       el.value = current || 'All';
     }
   });
@@ -185,12 +195,12 @@ async function loadLibrary() {
       return `
         <div class="doc-card">
           <div class="doc-card-top">
-            <div class="doc-card-title">${d.title}</div>
+            <div class="doc-card-title">${escapeHTML(d.title)}</div>
             ${filetypeBadge(d.file_type)}
           </div>
-          <span class="category-pill">${d.category}</span>
+          <span class="category-pill">${escapeHTML(d.category)}</span>
           <div class="doc-tags">
-            ${tags.map(t => `<span class="tag-chip">${t}</span>`).join('')}
+            ${tags.map(t => `<span class="tag-chip">${escapeHTML(t)}</span>`).join('')}
           </div>
           <div class="doc-card-stats">
             <span>Chunks: <b>${d.chunk_count || 0}</b></span>
@@ -198,9 +208,9 @@ async function loadLibrary() {
             <span>Chars: <b>${d.char_count.toLocaleString()}</b></span>
           </div>
           <div class="doc-card-actions">
-            <button class="btn btn-sm btn-primary" onclick="inspectDocument(${d.id})">Inspect Chunks</button>
-            <button class="btn btn-sm btn-secondary" onclick="summarizeDocument(${d.id})">Summarize</button>
-            <button class="btn btn-sm btn-ghost" onclick="deleteDocument(${d.id})" style="color:var(--accent-rose);">Delete</button>
+            <button class="btn btn-sm btn-primary" data-action="inspect" data-doc-id="${Number(d.id)}">Inspect Chunks</button>
+            <button class="btn btn-sm btn-secondary" data-action="summarize" data-doc-id="${Number(d.id)}">Summarize</button>
+            <button class="btn btn-sm btn-ghost" data-action="delete" data-doc-id="${Number(d.id)}" style="color:var(--accent-rose);">Delete</button>
           </div>
         </div>
       `;
@@ -227,7 +237,7 @@ async function inspectDocument(docId) {
           <span>Chunk #${c.chunk_index} · Page ${c.page_number}</span>
           <span>${c.char_count} chars</span>
         </div>
-        <div class="chunk-item-content">${c.content}</div>
+        <div class="chunk-item-content">${escapeHTML(c.content)}</div>
       </div>
     `).join('');
 
@@ -243,10 +253,10 @@ async function summarizeDocument(docId) {
     const data = await apiFetch(`/documents/${docId}/summarize`, { method: 'POST' });
     $('#summaryModalTitle').textContent = `Summary: ${data.title}`;
     $('#summaryModalBody').innerHTML = `
-      <div class="summary-overview">${data.summary}</div>
+      <div class="summary-overview">${escapeHTML(data.summary)}</div>
       <h4 style="color:var(--primary);margin-bottom:0.75rem;font-family:var(--font-heading);">Key Takeaways</h4>
       <ul class="summary-takeaways">
-        ${data.key_points.map(p => `<li>${p}</li>`).join('')}
+        ${data.key_points.map(p => `<li>${escapeHTML(p)}</li>`).join('')}
       </ul>
     `;
     openModal('summaryModal');
@@ -395,12 +405,12 @@ async function executeSearch(query) {
         <div class="result-card">
           <div class="result-header">
             <div class="result-title-group">
-              <span class="result-title">${r.document_title}</span>
+              <span class="result-title">${escapeHTML(r.document_title)}</span>
               <span class="score-badge ${scoreClass}">${(r.score * 100).toFixed(0)}% match</span>
             </div>
-            <span class="category-pill">${r.category}</span>
+            <span class="category-pill">${escapeHTML(r.category)}</span>
           </div>
-          <div class="result-snippet">${r.snippet}</div>
+          <div class="result-snippet">${escapeHTML(r.snippet)}</div>
           <div class="result-footer">
             <span>Page ${r.page_number} · Chunk #${r.chunk_index}</span>
             <span>Lexical: ${(r.lexical_score * 100).toFixed(0)}% · Semantic: ${(r.semantic_score * 100).toFixed(0)}%</span>
@@ -484,7 +494,7 @@ function appendChatMessage(role, text, sources = [], model = '', confidence = 0)
       srcBox.className = 'sources-box';
       srcBox.innerHTML = `<div class="sources-title">Verified Sources</div>` +
         sources.map(s =>
-          `<span class="source-tag-item" onclick="inspectDocument(${s.document_id})" title="${truncate(s.snippet, 200)}">📄 ${s.document_title} · P${s.page_number} · ${(s.score * 100).toFixed(0)}%</span>`
+          `<span class="source-tag-item" data-action="inspect" data-doc-id="${Number(s.document_id)}" title="${escapeHTML(truncate(s.snippet, 200))}">📄 ${escapeHTML(s.document_title)} · P${s.page_number} · ${(s.score * 100).toFixed(0)}%</span>`
         ).join('');
       bubble.appendChild(srcBox);
     }
@@ -586,7 +596,7 @@ async function populateFlashcardDocSelect() {
     const docs = await apiFetch('/documents');
     const sel = $('#flashcardDocSelect');
     sel.innerHTML = '<option value="">Choose a document...</option>' +
-      docs.map(d => `<option value="${d.id}">${d.title}</option>`).join('');
+      docs.map(d => `<option value="${Number(d.id)}">${escapeHTML(d.title)}</option>`).join('');
   } catch (e) {
     console.error('Flashcard select error:', e);
   }
@@ -619,13 +629,13 @@ $('#loadFlashcardsBtn')?.addEventListener('click', async () => {
           <div class="flashcard-inner" id="flashcardInner">
             <div class="flashcard-face flashcard-front">
               <span class="flashcard-label">Question ${idx + 1} of ${cards.length}</span>
-              <div class="flashcard-text">${card.question}</div>
+              <div class="flashcard-text">${escapeHTML(card.question)}</div>
               <span class="flashcard-hint">Click to reveal answer</span>
             </div>
             <div class="flashcard-face flashcard-back">
               <span class="flashcard-label">Answer</span>
-              <div class="flashcard-text">${card.answer}</div>
-              <span class="flashcard-hint">${card.hint || ''}</span>
+              <div class="flashcard-text">${escapeHTML(card.answer)}</div>
+              <span class="flashcard-hint">${escapeHTML(card.hint || '')}</span>
             </div>
           </div>
         </div>
@@ -656,9 +666,9 @@ $('#openSettingsBtn')?.addEventListener('click', async () => {
   openModal('settingsModal');
   try {
     const settings = await apiFetch('/settings');
-    $('#geminiStatusHint').textContent = `Status: ${settings.gemini_api_key_configured ? '✓ Configured (' + settings.gemini_api_key_masked + ')' : 'Not configured'}`;
-    $('#openaiStatusHint').textContent = `Status: ${settings.openai_api_key_configured ? '✓ Configured (' + settings.openai_api_key_masked + ')' : 'Not configured'}`;
-    $('#settingProvider').value = settings.default_provider || 'auto';
+    $('#geminiStatusHint').textContent = `Status: ${settings.gemini_api_key_configured ? 'Enabled by server' : 'Not configured'}`;
+    $('#openaiStatusHint').textContent = `Status: ${settings.openai_api_key_configured ? 'Enabled by server' : 'Not configured'}`;
+    $('#settingProvider').value = settings.default_provider || 'local_simulated';
   } catch (e) {
     console.error('Settings load error:', e);
   }
@@ -669,10 +679,6 @@ $('#cancelSettingsBtn')?.addEventListener('click', () => closeModal('settingsMod
 $('#settingsForm')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const payload = {};
-  const geminiKey = $('#geminiApiKey').value.trim();
-  const openaiKey = $('#openaiApiKey').value.trim();
-  if (geminiKey) payload.gemini_api_key = geminiKey;
-  if (openaiKey) payload.openai_api_key = openaiKey;
   payload.default_provider = $('#settingProvider').value;
 
   try {
@@ -700,7 +706,69 @@ $$('.modal-overlay').forEach(overlay => {
   });
 });
 
-// ─── Init ────────────────────────────────────────────────────────────────────
-document.addEventListener('DOMContentLoaded', () => {
-  loadDashboard();
+document.addEventListener('click', (event) => {
+  const el = event.target.closest('[data-action]');
+  if (!el || !signedIn) return;
+  const id = Number(el.dataset.docId);
+  if (el.dataset.action === 'chat') { switchTab('chat'); return; }
+  if (!Number.isSafeInteger(id) || id < 1) return;
+  if (el.dataset.action === 'inspect') inspectDocument(id);
+  if (el.dataset.action === 'summarize') summarizeDocument(id);
+  if (el.dataset.action === 'delete') deleteDocument(id);
 });
+
+let registerMode = false;
+function showAccount(user) {
+  signedIn = true;
+  $('#accountScreen').hidden = true;
+  $('.app-container').hidden = false;
+  $('#accountName').textContent = user.username;
+  loadDashboard();
+}
+async function initializeAccount() {
+  try {
+    const response = await fetch(API + '/auth/me', { credentials:'same-origin' });
+    if (response.ok) showAccount(await response.json());
+    else $('#accountScreen').hidden = false;
+  } catch {
+    $('#accountScreen').hidden = false;
+    $('#accountError').textContent = 'Unable to reach StudyAI. Try again.';
+  }
+}
+$('#toggleAccountMode').addEventListener('click', () => {
+  registerMode = !registerMode;
+  $('#accountTitle').textContent = registerMode ? 'Create your account' : 'Sign in';
+  $('#accountSubmit').textContent = registerMode ? 'Create account' : 'Sign in';
+  $('#toggleAccountMode').textContent = registerMode ? 'Already have an account? Sign in' : 'New here? Create an account';
+  $('#accountPassword').autocomplete = registerMode ? 'new-password' : 'current-password';
+  $('#accountPassword').minLength = registerMode ? 12 : 1;
+  $('#accountError').textContent = '';
+});
+$('#accountForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('#accountSubmit');
+  button.disabled = true;
+  $('#accountError').textContent = '';
+  try {
+    const user = await apiFetch(registerMode ? '/auth/register' : '/auth/login', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username:$('#accountUsername').value, password:$('#accountPassword').value})
+    });
+    $('#accountForm').reset();
+    showAccount(user);
+  } catch (e) {
+    $('#accountError').textContent = e.message;
+  } finally {
+    button.disabled = false;
+    $('#accountPassword').value = '';
+  }
+});
+$('#logoutBtn').addEventListener('click', async () => {
+  try {
+    await apiFetch('/auth/logout', {method:'POST'});
+    location.reload();
+  } catch {}
+});
+
+// ─── Init ────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', initializeAccount);

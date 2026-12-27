@@ -1501,3 +1501,13 @@ body {
   .tab-pane { padding: 1rem; }
   .metrics-grid { grid-template-columns: 1fr; }
 }
+
+[hidden] { display: none !important; }
+.account-screen { min-height: 100vh; display: grid; place-items: center; padding: 1.5rem; }
+.account-card { width: min(100%, 420px); padding: 2rem; border: 1px solid var(--border); border-radius: 20px; background: var(--bg-card, #172033); }
+.account-card h1 { font-size: 2rem; margin-bottom: .75rem; }
+.account-card h2 { margin-bottom: .5rem; }
+.account-card p { margin: .75rem 0; color: var(--text-sub); }
+.account-card form { margin: 1.5rem 0 .75rem; }
+#accountError { color: var(--accent-rose); }
+.account-footer { display:flex; align-items:center; justify-content:space-between; gap:.5rem; overflow-wrap:anywhere; }

@@ -6,15 +6,26 @@
   <title>StudyAI — AI-Powered Personal Knowledge & Study Assistant</title>
   <meta name="description" content="Store, organize, search, and interact with your personal learning materials using Retrieval-Augmented Generation (RAG) and intelligent semantic retrieval." />
   
-  <!-- Modern Google Fonts: Outfit and Inter -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet" />
-  
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="app-container">
+  <section id="accountScreen" class="account-screen" hidden>
+    <div class="account-card">
+      <h1>StudyAI</h1>
+      <h2 id="accountTitle">Sign in</h2>
+      <p>Your personal study materials stay in your private workspace.</p>
+      <form id="accountForm" class="modal-form">
+        <div class="form-group"><label for="accountUsername">Username</label>
+          <input id="accountUsername" autocomplete="username" required minlength="3" maxlength="64" pattern="[a-zA-Z0-9_.-]+" /></div>
+        <div class="form-group"><label for="accountPassword">Password</label>
+          <input id="accountPassword" type="password" autocomplete="current-password" required maxlength="128" /></div>
+        <p id="accountError" role="alert"></p>
+        <button type="submit" id="accountSubmit" class="btn btn-primary">Sign in</button>
+      </form>
+      <button id="toggleAccountMode" type="button" class="btn btn-ghost">New here? Create an account</button>
+    </div>
+  </section>
+  <div class="app-container" hidden>
     <!-- Sidebar Navigation -->
     <aside class="sidebar">
       <div class="sidebar-brand">
@@ -54,6 +65,7 @@
       </nav>
 
       <div class="sidebar-footer">
+        <div class="account-footer"><span id="accountName"></span><button class="btn btn-sm btn-ghost" id="logoutBtn">Sign out</button></div>
         <button class="settings-trigger-btn" id="openSettingsBtn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span>AI Settings</span>
@@ -443,7 +455,7 @@
         <button class="modal-close-btn" id="closeSettingsModalBtn">&times;</button>
       </div>
       <form id="settingsForm" class="modal-form">
-        <p class="modal-desc">StudyAI includes a powerful built-in local educational engine that runs offline with zero setup. You can also connect your own Gemini or OpenAI API keys below.</p>
+        <p class="modal-desc">StudyAI includes a powerful built-in local educational engine that runs offline with zero setup. Cloud providers are optional, enabled by the server administrator. Choosing a cloud provider sends relevant document excerpts to that provider.</p>
         
         <div class="form-group">
           <label for="settingProvider">Default AI Provider</label>
@@ -455,17 +467,8 @@
           </select>
         </div>
 
-        <div class="form-group">
-          <label for="geminiApiKey">Google Gemini API Key</label>
-          <input type="password" id="geminiApiKey" placeholder="AIzaSy..." />
-          <span class="field-hint" id="geminiStatusHint">Status: Checking...</span>
-        </div>
-
-        <div class="form-group">
-          <label for="openaiApiKey">OpenAI API Key</label>
-          <input type="password" id="openaiApiKey" placeholder="sk-..." />
-          <span class="field-hint" id="openaiStatusHint">Status: Checking...</span>
-        </div>
+        <div class="form-group"><span class="field-hint" id="geminiStatusHint">Gemini status</span>
+          <span class="field-hint" id="openaiStatusHint">OpenAI status</span></div>
 
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="cancelSettingsBtn">Close</button>
