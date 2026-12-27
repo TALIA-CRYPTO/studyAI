@@ -472,7 +472,7 @@ async function sendQuestion(text) {
     });
 
     removeTypingIndicator(typingId);
-    appendChatMessage('assistant', data.answer, data.sources, data.model_used, data.confidence);
+    appendChatMessage('assistant', data.answer, data.sources, data.model_used, data.confidence, data.id, data.source_verification_enabled);
 
     // Update engine tag
     $('#chatEngineTag').textContent = `Model: ${data.model_used} (RAG)`;
@@ -484,7 +484,7 @@ async function sendQuestion(text) {
   }
 }
 
-function appendChatMessage(role, text, sources = [], model = '', confidence = 0) {
+function appendChatMessage(role, text, sources = [], model = '', confidence = 0, questionId = null, verify = false) {
   const container = $('#chatMessagesContainer');
   const row = document.createElement('div');
   row.className = `message-row message-${role}`;
@@ -500,15 +500,31 @@ function appendChatMessage(role, text, sources = [], model = '', confidence = 0)
     bubble.textContent = text;
   } else {
     bubble.innerHTML = renderMarkdown(text);
+    const canVerify = verify && Number.isSafeInteger(questionId) && questionId > 0;
+    if (canVerify) linkSourceMarkers(bubble, sources, questionId);
 
     // Sources
     if (sources && sources.length > 0) {
       const srcBox = document.createElement('div');
       srcBox.className = 'sources-box';
-      srcBox.innerHTML = `<div class="sources-title">Cited excerpts</div>` +
-        sources.map(s =>
-          `<span class="source-tag-item" data-action="inspect" data-doc-id="${Number(s.document_id)}" title="${escapeHTML(truncate(s.snippet, 200))}">📄 ${escapeHTML(s.document_title)} · P${s.page_number} · ${(s.score * 100).toFixed(0)}% relevance</span>`
-        ).join('');
+      const heading = document.createElement('div');
+      heading.className = 'sources-title';
+      heading.textContent = 'Cited excerpts';
+      srcBox.appendChild(heading);
+      for (const source of sources) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'source-tag-item';
+        button.textContent = `📄 ${source.document_title} · P${source.page_number} · ${(source.score * 100).toFixed(0)}% relevance`;
+        button.title = truncate(source.snippet, 200);
+        if (canVerify) {
+          configureCitation(button, questionId, source.chunk_id);
+        } else {
+          button.dataset.action = 'inspect';
+          button.dataset.docId = String(source.document_id);
+        }
+        srcBox.appendChild(button);
+      }
       bubble.appendChild(srcBox);
     }
   }
@@ -518,6 +534,78 @@ function appendChatMessage(role, text, sources = [], model = '', confidence = 0)
   container.appendChild(row);
   container.scrollTop = container.scrollHeight;
 }
+
+function configureCitation(button, questionId, chunkId) {
+  button.dataset.action = 'verify-source';
+  button.dataset.questionId = String(questionId);
+  button.dataset.chunkId = String(chunkId);
+}
+
+function linkSourceMarkers(bubble, sources, questionId) {
+  const allowed = new Set(sources.map(s => s.chunk_id));
+  // Only trailing markers on rendered evidence list items, never arbitrary HTML.
+  for (const li of bubble.querySelectorAll('li')) {
+    const last = li.lastChild;
+    if (!last || last.nodeType !== 3) continue;
+    const match = last.textContent.match(/\[Source (\d+)\]$/);
+    if (!match) continue;
+    const chunkId = Number(match[1]);
+    if (!Number.isSafeInteger(chunkId) || chunkId < 1) continue;
+    last.textContent = last.textContent.slice(0, -match[0].length);
+    const available = allowed.has(chunkId);
+    const label = document.createElement(available ? 'button' : 'span');
+    label.textContent = available ? match[0] : `[Source ${chunkId} unavailable]`;
+    label.className = available ? 'inline-source-button' : 'source-unavailable';
+    if (available) {
+      label.type = 'button';
+      configureCitation(label, questionId, chunkId);
+    }
+    li.appendChild(label);
+  }
+}
+
+let sourceRequestSequence = 0;
+async function inspectSource(questionId, chunkId) {
+  if (!Number.isSafeInteger(questionId) || !Number.isSafeInteger(chunkId) || questionId < 1 || chunkId < 1) return;
+  const sequence = ++sourceRequestSequence;
+  const dialog = $('#sourceDialog');
+  const title = $('#sourceDialogTitle');
+  const meta = $('#sourceDialogMeta');
+  const content = $('#sourceDialogContent');
+  title.textContent = 'Cited excerpt';
+  meta.textContent = '';
+  content.textContent = 'Checking the saved citation…';
+  if (!dialog.open) dialog.showModal();
+  try {
+    const proof = await apiFetch(`/questions/${questionId}/sources/${chunkId}`);
+    if (sequence !== sourceRequestSequence || !dialog.open) return;
+    title.textContent = proof.document_title;
+    meta.textContent = `Source ${proof.chunk_id} · Page ${proof.page_number} · Chunk ${proof.chunk_index + 1}`;
+    content.replaceChildren();
+    for (const passage of proof.passages) {
+      const context = document.createElement('p');
+      context.className = 'evidence-context';
+      context.append(document.createTextNode((passage.before_truncated ? '…' : '') + passage.before));
+      const mark = document.createElement('mark');
+      mark.textContent = passage.quote;
+      context.append(mark, document.createTextNode(passage.after + (passage.after_truncated ? '…' : '')));
+      content.appendChild(context);
+    }
+  } catch {
+    if (sequence === sourceRequestSequence && dialog.open) {
+      content.textContent = 'Cited source unavailable. The document or saved citation may have changed or been removed.';
+    }
+  }
+}
+
+$('#closeSourceDialogBtn')?.addEventListener('click', () => $('#sourceDialog').close());
+$('#sourceDialog')?.addEventListener('close', () => {
+  // A late response cannot repopulate a closed dialog.
+  if (!$('#sourceDialog').open) {
+    ++sourceRequestSequence;
+    $('#sourceDialogContent').replaceChildren();
+  }
+});
 
 let typingCounter = 0;
 function appendTypingIndicator() {
@@ -575,7 +663,7 @@ async function loadChatHistory() {
         const history = await apiFetch('/questions?limit=30');
         for (const entry of history.slice().reverse()) {
           appendChatMessage('user', entry.question);
-          appendChatMessage('assistant', entry.answer, entry.sources, entry.model_used);
+          appendChatMessage('assistant', entry.answer, entry.sources, entry.model_used, 0, entry.id, entry.source_verification_enabled);
         }
         if (!history.length) {
           appendChatMessage('assistant', 'Ask a question about your uploaded study materials. I will cite relevant excerpts or tell you when evidence is insufficient.');
@@ -729,6 +817,10 @@ document.addEventListener('click', (event) => {
   if (!el || !signedIn) return;
   const id = Number(el.dataset.docId);
   if (el.dataset.action === 'chat') { switchTab('chat'); return; }
+  if (el.dataset.action === 'verify-source') {
+    inspectSource(Number(el.dataset.questionId), Number(el.dataset.chunkId));
+    return;
+  }
   if (!Number.isSafeInteger(id) || id < 1) return;
   if (el.dataset.action === 'inspect') inspectDocument(id);
   if (el.dataset.action === 'summarize') summarizeDocument(id);

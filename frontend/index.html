@@ -433,6 +433,17 @@
     </div>
   </div>
 
+  <dialog id="sourceDialog" class="source-dialog" aria-labelledby="sourceDialogTitle">
+    <div class="modal-header">
+      <div class="modal-title-wrap">
+        <h3 id="sourceDialogTitle">Cited excerpt</h3>
+        <span class="subtitle" id="sourceDialogMeta"></span>
+      </div>
+      <button type="button" class="modal-close-btn" id="closeSourceDialogBtn" aria-label="Close cited excerpt" autofocus>&times;</button>
+    </div>
+    <div id="sourceDialogContent" class="source-dialog-content" aria-live="polite"></div>
+  </dialog>
+
   <!-- MODAL: Document Summary -->
   <div class="modal-overlay" id="summaryModal">
     <div class="modal-content modal-lg">

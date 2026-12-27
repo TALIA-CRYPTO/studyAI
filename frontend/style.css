@@ -1511,3 +1511,38 @@ body {
 .account-card form { margin: 1.5rem 0 .75rem; }
 #accountError { color: var(--accent-rose); }
 .account-footer { display:flex; align-items:center; justify-content:space-between; gap:.5rem; overflow-wrap:anywhere; }
+
+
+/* Exact citation viewer: context is read-only plain text. */
+.source-dialog {
+  color: var(--text-primary);
+  background: var(--bg-secondary, #131c2d);
+  border: 1px solid var(--border-color, #39445a);
+  border-radius: 16px;
+  padding: 0;
+  width: min(720px, calc(100% - 32px));
+  max-height: 85vh;
+  overflow: auto;
+}
+.source-dialog::backdrop { background: rgba(0, 0, 0, .72); }
+.source-dialog-content { padding: 20px 24px; }
+.evidence-context {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+  margin: 0 0 18px;
+}
+.evidence-context mark { background: #f3d46c; color: #25200d; padding: 2px 0; }
+.inline-source-button {
+  font: inherit;
+  color: var(--accent-cyan, #64cce9);
+  border: 1px solid currentColor;
+  background: transparent;
+  border-radius: 5px;
+  padding: 0 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.inline-source-button:focus-visible, .source-tag-item:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.source-unavailable { font-size: .85em; opacity: .8; }
+button.source-tag-item { font-family: inherit; text-align: left; }
