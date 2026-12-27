@@ -2,7 +2,10 @@ import os
 import json
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from app.security import SecurityMiddleware
+from app.routes.auth import router as auth_router
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
@@ -198,7 +201,7 @@ Relational databases guarantee reliability through ACID properties:
 async def lifespan(app: FastAPI):
     # Startup: Initialize database schema and initial seed data
     init_db()
-    seed_sample_data_if_empty()
+    # Sample seeding is disabled for multi-user operation.
     yield
     # Shutdown logic if any
 
@@ -210,16 +213,18 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Enable CORS for development
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Same-origin deployment; no wildcard CORS.
+app.add_middleware(SecurityMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request, exc):
+    # Pydantic errors can contain input values including credentials.
+    return JSONResponse({"detail":"Invalid request data"}, status_code=422)
+
 
 # Register API routers
+app.include_router(auth_router, prefix="/api")
 app.include_router(documents_router, prefix="/api")
 app.include_router(search_router, prefix="/api")
 app.include_router(questions_router, prefix="/api")

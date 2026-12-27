@@ -94,6 +94,26 @@ def init_db():
             );
         """)
 
+        # Additive migration: legacy rows and global settings are preserved but
+        # are not accessible to newly registered accounts.
+        cursor.execute("""CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL
+        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at INTEGER NOT NULL
+        )""")
+        cursor.execute("""CREATE TABLE IF NOT EXISTS user_settings (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            default_provider TEXT NOT NULL DEFAULT 'local_simulated'
+        )""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(user_id,id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_questions_owner ON questions(user_id,id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at)")
+
         # Create indexes for fast lookup and search
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON document_chunks(document_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_docs_category ON documents(category);")

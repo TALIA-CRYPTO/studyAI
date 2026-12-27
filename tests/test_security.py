@@ -16,20 +16,22 @@ PASSWORD = "synthetic-passphrase-123"
 
 class SecurityTests(unittest.TestCase):
     def setUp(self):
+        from app.security import _windows
+        _windows.clear()
         self.temp = tempfile.TemporaryDirectory()
         self.db_patch = patch.object(database, "DB_PATH", str(Path(self.temp.name) / "test.db"))
         self.db_patch.start()
         self.upload_patch = patch("app.routes.documents.UPLOADS_DIR", self.temp.name)
         self.upload_patch.start()
         database.init_db()
-        self.client = TestClient(app, headers=HEADERS)
+        self.client = TestClient(app, headers=HEADERS, base_url="https://testserver")
         self.addCleanup(self.client.close)
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.db_patch.stop)
         self.addCleanup(self.upload_patch.stop)
 
     def register(self, username):
-        client = TestClient(app, headers=HEADERS)
+        client = TestClient(app, headers=HEADERS, base_url="https://testserver")
         self.addCleanup(client.close)
         r = client.post("/api/auth/register", json={"username": username, "password": PASSWORD})
         self.assertEqual(r.status_code, 201, r.text)

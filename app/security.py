@@ -1,0 +1,161 @@
+"""Session authentication and bounded request controls for a single web worker."""
+import hashlib
+import hmac
+import os
+import secrets
+import threading
+import time
+from collections import OrderedDict
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException, Request, Response
+from starlette.responses import JSONResponse
+
+from app.database import get_db
+
+COOKIE = "studyai_session"
+SESSION_SECONDS = 12 * 60 * 60
+MAX_BODY = 26 * 1024 * 1024
+MAX_JSON = 512 * 1024
+MAX_KEYS = 10000
+_lock = threading.Lock()
+_windows = OrderedDict()
+
+
+def rate_limit(key: str, limit: int, seconds: int = 60):
+    """Bounded, per-process fixed windows. New keys fail closed when full."""
+    now = time.monotonic()
+    with _lock:
+        # Remove expired entries before admitting a new key.
+        expired = [k for k, (deadline, _) in _windows.items() if deadline <= now]
+        for k in expired:
+            del _windows[k]
+        if key not in _windows:
+            if len(_windows) >= MAX_KEYS:
+                raise HTTPException(429, "Too many requests", headers={"Retry-After": str(seconds)})
+            _windows[key] = (now + seconds, 0)
+        deadline, count = _windows[key]
+        if count >= limit:
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(max(1, int(deadline - now)))})
+        _windows[key] = (deadline, count + 1)
+
+
+def password_hash(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    value = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt),
+                           n=2**15, r=8, p=1, maxmem=64*1024*1024)
+    return salt + "$" + value.hex()
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        salt, _ = encoded.split("$", 1)
+        return hmac.compare_digest(password_hash(password, salt), encoded)
+    except (ValueError, TypeError):
+        return False
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def start_session(response: Response, user_id: int):
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with get_db() as conn:
+        conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+        conn.execute("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES (?,?,?)",
+                     (token_hash(token),user_id,now+SESSION_SECONDS))
+    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                        secure=os.getenv("STUDYAI_INSECURE_HTTP") != "1",
+                        samesite="strict", path="/")
+
+
+def require_user(request: Request) -> int:
+    token = request.cookies.get(COOKIE, "")
+    if not token or len(token) > 100:
+        raise HTTPException(401, "Sign in required")
+    with get_db() as conn:
+        row = conn.execute("SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?",
+                           (token_hash(token),int(time.time()))).fetchone()
+    if not row:
+        raise HTTPException(401, "Sign in required")
+    user_id = row["user_id"]
+    rate_limit(f"user:{user_id}", 120)
+    if request.url.path == "/api/questions" and request.method == "POST":
+        rate_limit(f"ai:{user_id}", 12)
+    if request.url.path.startswith("/api/documents") and request.method == "POST":
+        rate_limit(f"ingest:{user_id}", 20)
+    return user_id
+
+
+class SecurityMiddleware:
+    """Limit bytes before parsing, reject cross-origin mutations, send security headers."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = {k.lower(): v for k,v in scope.get("headers", [])}
+        path = scope.get("path", "")
+        method = scope["method"]
+        async def secured_send(message):
+            if message["type"] == "http.response.start":
+                message["headers"] = list(message.get("headers", [])) + [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                    (b"content-security-policy", b"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'"),
+                    (b"cache-control", b"no-store"),
+                ]
+            await send(message)
+
+        async def reject(status, detail, extra=None):
+            await JSONResponse({"detail":detail}, status_code=status, headers=extra or {})(scope, receive, secured_send)
+
+        if path.startswith("/api/"):
+            ip = (scope.get("client") or ("unknown",0))[0]
+            try:
+                rate_limit(f"ip:{ip}", 240)
+                if path in ("/api/auth/login", "/api/auth/register"):
+                    rate_limit(f"auth:{ip}:{path}", 10, 60)
+            except HTTPException as exc:
+                return await reject(exc.status_code, exc.detail, exc.headers)
+            if method not in ("GET","HEAD","OPTIONS"):
+                if headers.get(b"x-studyai-request") != b"1":
+                    return await reject(403, "Missing request protection header")
+                origin = headers.get(b"origin")
+                if origin:
+                    expected = os.getenv("STUDYAI_ORIGIN") or (scope.get("scheme","http") + "://" + headers.get(b"host",b"").decode("latin1"))
+                    if origin.decode("latin1") != expected:
+                        return await reject(403, "Cross-origin request rejected")
+            if method in ("POST","PUT","PATCH"):
+                limit = MAX_BODY if path == "/api/documents/upload" else MAX_JSON
+                raw_length = headers.get(b"content-length")
+                try:
+                    if raw_length is not None and (int(raw_length)<0 or int(raw_length)>limit):
+                        return await reject(413,"Request body exceeds limit")
+                except ValueError:
+                    return await reject(400,"Invalid content length")
+                parts=[]; size=0
+                while True:
+                    msg=await receive()
+                    if msg["type"] == "http.disconnect":
+                        return
+                    chunk=msg.get("body",b"");size+=len(chunk)
+                    if size>limit:
+                        return await reject(413,"Request body exceeds limit")
+                    parts.append(chunk)
+                    if not msg.get("more_body",False): break
+                body=b"".join(parts);del parts
+                sent=False
+                original_receive=receive
+                async def replay():
+                    nonlocal sent
+                    if not sent:
+                        sent=True
+                        return {"type":"http.request","body":body,"more_body":False}
+                    return await original_receive()
+                receive=replay
+        await self.app(scope, receive, secured_send)
