@@ -456,6 +456,7 @@
           <div class="form-group"><label for="editDocTags">Tags</label><input id="editDocTags" maxlength="500"></div>
           <div class="form-group" id="editNoteField"><label for="editNoteContent">Note content</label><textarea rows="8" id="editNoteContent" maxlength="200000"></textarea></div>
           <p id="documentEditHint" class="field-hint"></p>
+          <div class="form-group" id="replaceFileField" hidden><label for="replaceFileInput">Replace original file (PDF, TXT, MD)</label><input type="file" id="replaceFileInput" accept=".pdf,.txt,.md"><button type="button" class="btn btn-secondary" id="replaceFileBtn">Replace file</button></div>
           <div class="review-grades"><button type="submit" class="btn btn-primary" id="saveDocumentEdit">Save changes</button><button type="button" class="btn btn-secondary" id="cancelDocumentEdit">Cancel</button></div>
           <p id="documentEditStatus" role="status"></p>
         </form>

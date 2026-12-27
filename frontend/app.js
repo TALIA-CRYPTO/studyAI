@@ -334,9 +334,11 @@ $('#editDocumentBtn').addEventListener('click', async () => {
     $('#editDocTags').value = doc.tags || '';
     $('#editNoteContent').value = doc.content || '';
     $('#editNoteField').hidden = !doc.can_edit_content;
+    $('#replaceFileField').hidden = doc.file_type === 'note';
+    $('#replaceFileInput').value = '';
     $('#documentEditHint').textContent = doc.can_edit_content ?
       'Changing content may invalidate previous citations and remove cards whose answers no longer exist.' :
-      'Only metadata can be edited for this document.';
+      (doc.file_type === 'note' ? 'This older note cannot be reconstructed safely; only metadata can be edited.' : 'Edit metadata here or replace the original file separately.');
     $('#documentEditStatus').textContent = '';
     $('#documentEditForm').hidden = false;
     $('#editDocumentBtn').hidden = true;
@@ -348,6 +350,27 @@ $('#cancelDocumentEdit').addEventListener('click', () => {
   $('#documentEditForm').hidden = true;
   $('#editDocumentBtn').hidden = false;
 });
+$('#replaceFileBtn').addEventListener('click', async () => {
+  const current = documentEdit;
+  const file = $('#replaceFileInput').files[0];
+  if (!current || !file) { showToast('Select a replacement file.', 'error'); return; }
+  if (!confirm('Replace this original file? Changed citations and flashcards may become unavailable. Unsaved metadata edits are not applied.')) return;
+  const data = new FormData();
+  data.append('file', file); data.append('revision', String(current.revision));
+  const replace = $('#replaceFileBtn');
+  const save = $('#saveDocumentEdit');
+  replace.disabled = true; save.disabled = true;
+  try {
+    const result = await apiFetch(`/documents/${current.id}/replace`, {method:'POST',body:data});
+    if (documentEdit === current) {
+      await inspectDocument(current.id);
+      showToast(result.original_cleanup_pending ? 'File replaced. Older stored file requires operator cleanup.' : 'File replaced');
+    }
+    loadLibrary();loadDashboard();
+  } catch {
+    if (documentEdit === current) $('#documentEditStatus').textContent = 'Could not replace file. Reopen the document if it has changed.';
+  } finally { replace.disabled = false; save.disabled = false; }
+});
 $('#documentEditForm').addEventListener('submit', async event => {
   event.preventDefault();
   const current = documentEdit;
@@ -357,6 +380,7 @@ $('#documentEditForm').addEventListener('submit', async event => {
   if (current.can_edit_content && $('#editNoteContent').value !== current.content) payload.content = $('#editNoteContent').value;
   const button = $('#saveDocumentEdit');
   button.disabled = true;
+  $('#replaceFileBtn').disabled = true;
   try {
     await apiFetch(`/documents/${current.id}/edit`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     if (documentEdit === current) {
@@ -367,7 +391,7 @@ $('#documentEditForm').addEventListener('submit', async event => {
     loadDashboard();
   } catch {
     if (documentEdit === current) $('#documentEditStatus').textContent = 'Could not save. Reopen the document if it has changed.';
-  } finally { button.disabled = false; }
+  } finally { button.disabled = false; $('#replaceFileBtn').disabled = false; }
 });
 
 async function summarizeDocument(docId) {

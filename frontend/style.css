@@ -1598,3 +1598,5 @@ button.source-tag-item { font-family: inherit; text-align: left; }
 .personal-subject-row { display: grid; gap: 4px; margin: 12px 0; font-size: .85rem; }
 .personal-subject-row progress { width: 100%; height: 8px; accent-color: var(--primary); }
 .personal-activity-title { margin-top: 12px; font-size: .9rem; }
+#replaceFileField[hidden] { display: none !important; }
+#replaceFileBtn { align-self: flex-start; }
