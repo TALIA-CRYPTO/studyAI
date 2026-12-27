@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.database import get_db
+from app.services.cloud_config import hosted,max_upload_bytes
 from app.security import COOKIE, password_hash, verify_password, start_session, require_user, token_hash
 
 router = APIRouter(prefix="/auth",tags=["auth"])
@@ -19,12 +20,14 @@ class Credentials(BaseModel):
 
 
 def registration_enabled():
-    return os.getenv("STUDYAI_REGISTRATION_ENABLED","1")=="1"
+    return os.getenv("STUDYAI_REGISTRATION_ENABLED","0" if hosted() else "1")=="1"
 
 
 @router.get("/config")
 def auth_config():
-    return {"registration_enabled":registration_enabled()}
+    result={"registration_enabled":registration_enabled()}
+    if hosted(): result["max_upload_bytes"]=max_upload_bytes()
+    return result
 
 
 @router.post("/register",status_code=201)

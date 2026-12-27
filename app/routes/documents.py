@@ -1,11 +1,9 @@
 import os
 import json
-import uuid
-from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from typing import List, Optional
 from fastapi import Depends, APIRouter, UploadFile, File, Form, HTTPException, status, Path as ApiPath
-from app.database import get_db, UPLOADS_DIR
+from app.database import get_db, UPLOADS_DIR, CommitUncertain
 from app.security import require_user, rate_limit
 from app.schemas import (
     DocumentOut, DocumentDetail, DocumentChunkOut, NoteCreate, DocumentEditRequest,
@@ -15,7 +13,8 @@ from app.services.document_processor import DocumentProcessor
 from app.services.safe_pdf import parse_pdf
 from app.services.embeddings import EmbeddingService
 from app.services.ai import AIService
-from app.services import document_editing
+from app.services import document_editing, original_storage
+from app.services.cloud_config import max_upload_bytes
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -39,11 +38,11 @@ async def parse_upload_material(file):
             detail="Unsupported file type. Use PDF, TXT or MD."
         )
 
-    file_bytes = await file.read(DocumentProcessor.MAX_FILE_SIZE+1)
-    if len(file_bytes) > DocumentProcessor.MAX_FILE_SIZE:
+    file_bytes = await file.read(max_upload_bytes()+1)
+    if len(file_bytes) > max_upload_bytes():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File size exceeds maximum allowed size (25MB)."
+            detail=f"File size exceeds maximum allowed size ({max_upload_bytes()} bytes)."
         )
 
     if ext==".pdf" and not file_bytes.startswith(b"%PDF-"):
@@ -93,14 +92,11 @@ async def upload_document(
             detail="Could not generate any text chunks from document."
         )
 
-    # Save original file to disk
-    safe_filename = f"{user_id}_{uuid.uuid4().hex}{ext}"
-    saved_path = os.path.join(UPLOADS_DIR, safe_filename)
+    # Store the private original before publishing its index.
     try:
-        with open(saved_path, "xb") as f:
-            f.write(file_bytes)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to store file")
+        saved_path = await run_in_threadpool(original_storage.save,user_id,ext,file_bytes,UPLOADS_DIR)
+    except OSError:
+        raise HTTPException(status_code=503, detail="Failed to store file") from None
 
     try:
         # Store in database
@@ -149,11 +145,11 @@ async def upload_document(
                 chunk_count=len(chunks_data),
                 created_at=str(doc_row["created_at"])
             )
+    except CommitUncertain:
+        # The database may have committed the new reference. Preserve the blob.
+        raise
     except Exception:
-        try:
-            os.unlink(saved_path)
-        except OSError:
-            pass
+        await run_in_threadpool(original_storage.discard_uncommitted,saved_path,user_id,UPLOADS_DIR,rollback_confirmed=True)
         raise
 
 
@@ -306,13 +302,8 @@ async def delete_document(document_id: int, user_id: int = Depends(require_user)
         shared=bool(file_path and conn.execute("SELECT 1 FROM documents WHERE file_path=?",(file_path,)).fetchone())
     # Commit index removal first; never lose the original on transaction failure.
     result={"message":"Document deleted successfully","document_id":document_id}
-    if file_path and not shared and Path(file_path).resolve().parent == Path(UPLOADS_DIR).resolve() and not os.path.islink(file_path):
-        try:
-            os.unlink(file_path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            result["message"]="Document removed from index; stored file cleanup requires administrator attention."
+    if file_path and not shared and not await run_in_threadpool(original_storage.remove,file_path,user_id,UPLOADS_DIR):
+        result["message"]="Document removed from index; stored file cleanup requires administrator attention."
     return result
 
 

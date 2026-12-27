@@ -1,10 +1,9 @@
 """Optimistic owner-scoped edits; immutable citation identities for changed chunks."""
 import os
 import json
-import uuid
-from pathlib import Path
 from fastapi import HTTPException
-from app.database import get_db
+from app.database import get_db, CommitUncertain
+from app.services import original_storage
 from app.services.document_processor import DocumentProcessor
 from app.services.embeddings import EmbeddingService
 from app.services.text_relevance import sentences, looks_like_instruction
@@ -122,16 +121,12 @@ def replace_upload(user_id,document_id,revision,filename,ext,file_bytes,file_typ
         raise HTTPException(409,"Document unavailable for file replacement")
     new=prepare_replacement(old,pages)
     digest=DocumentProcessor.compute_hash(text)
-    path=Path(uploads_dir)/f"{user_id}_{uuid.uuid4().hex}{ext}"
-    created=False;committed=False
+    path=None;committed=False;uncertain=False
     try:
         try:
-            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-            created=True
-            with os.fdopen(fd,"wb") as f:
-                f.write(file_bytes);f.flush();os.fsync(f.fileno())
+            path=original_storage.save(user_id,ext,file_bytes,uploads_dir)
         except OSError:
-            raise HTTPException(500,"Failed to store replacement") from None
+            raise HTTPException(503,"Failed to store replacement") from None
         with get_db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             current=owned(conn,user_id,document_id)
@@ -148,13 +143,11 @@ def replace_upload(user_id,document_id,revision,filename,ext,file_bytes,file_typ
         # New file and index are committed first. Never follow symlinks or remove shared originals.
         result["original_cleanup_pending"]=False
         if previous and not shared:
-            if Path(previous).resolve().parent==Path(uploads_dir).resolve() and not Path(previous).is_symlink():
-                try:Path(previous).unlink()
-                except FileNotFoundError:pass
-                except OSError:result["original_cleanup_pending"]=True
-            else:result["original_cleanup_pending"]=True
+            result["original_cleanup_pending"]=not original_storage.remove(previous,user_id,uploads_dir)
         return result
+    except CommitUncertain:
+        uncertain=True
+        raise
     finally:
-        if created and not committed:
-            try:path.unlink()
-            except OSError:pass
+        if path and not committed:
+            original_storage.discard_uncommitted(path,user_id,uploads_dir,rollback_confirmed=not uncertain)

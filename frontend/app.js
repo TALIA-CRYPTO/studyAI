@@ -350,10 +350,12 @@ $('#cancelDocumentEdit').addEventListener('click', () => {
   $('#documentEditForm').hidden = true;
   $('#editDocumentBtn').hidden = false;
 });
+let maxUploadBytes = 25 * 1024 * 1024;
 $('#replaceFileBtn').addEventListener('click', async () => {
   const current = documentEdit;
   const file = $('#replaceFileInput').files[0];
   if (!current || !file) { showToast('Select a replacement file.', 'error'); return; }
+  if (file.size > maxUploadBytes) { showToast('File exceeds the upload limit.', 'error'); return; }
   if (!confirm('Replace this original file? Changed citations and flashcards may become unavailable. Unsaved metadata edits are not applied.')) return;
   const data = new FormData();
   data.append('file', file); data.append('revision', String(current.revision));
@@ -466,6 +468,7 @@ $('#uploadForm')?.addEventListener('submit', async (e) => {
     showToast('Please select a file first.', 'error');
     return;
   }
+  if (selectedFile.size > maxUploadBytes) { showToast('File exceeds the upload limit.', 'error'); return; }
   const formData = new FormData();
   formData.append('file', selectedFile);
   formData.append('title', $('#uploadTitle').value || '');
@@ -1224,11 +1227,18 @@ function showAccount(user) {
 }
 async function initializeAccount() {
   try {
+    const config = await fetch(API + '/auth/config', { credentials:'same-origin' });
+    if (config.ok) {
+      const settings = await config.json();
+      $('#toggleAccountMode').hidden = !settings.registration_enabled;
+      if (Number.isInteger(settings.max_upload_bytes) && settings.max_upload_bytes > 0 && settings.max_upload_bytes <= maxUploadBytes) {
+        maxUploadBytes = settings.max_upload_bytes;
+        $('#uploadLimit').textContent = 'Supported formats: PDF, Plain Text (.txt), Markdown (.md) (Max: ' + (maxUploadBytes / 1000000) + ' MB)';
+      }
+    }
     const response = await fetch(API + '/auth/me', { credentials:'same-origin' });
     if (response.ok) showAccount(await response.json());
     else {
-      const config = await fetch(API + '/auth/config', { credentials:'same-origin' });
-      if (config.ok) $('#toggleAccountMode').hidden = !(await config.json()).registration_enabled;
       $('#accountScreen').hidden = false;
     }
   } catch {
