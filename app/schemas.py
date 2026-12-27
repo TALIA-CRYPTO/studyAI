@@ -76,7 +76,7 @@ class QuestionRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=4000)
     document_id: Optional[int] = Field(None, ge=1)
     category: Optional[str] = Field(None,max_length=100)
-    top_k: int = Field(4,ge=1,le=12)
+    top_k: int = Field(4,ge=1,le=6)
     provider: Optional[Provider] = None
 
 

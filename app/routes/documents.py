@@ -12,6 +12,7 @@ from app.schemas import (
     SummaryResponse, FlashcardResponse, QuizResponse
 )
 from app.services.document_processor import DocumentProcessor
+from app.services.safe_pdf import parse_pdf
 from app.services.embeddings import EmbeddingService
 from app.services.ai import AIService
 
@@ -54,7 +55,7 @@ async def upload_document(
     # Extract text based on file type
     try:
         if ext == ".pdf":
-            pages_content = await run_in_threadpool(DocumentProcessor.extract_from_pdf,file_bytes)
+            pages_content = await run_in_threadpool(parse_pdf,file_bytes)
             file_type = "pdf"
         else:
             text_str = file_bytes.decode("utf-8", errors="strict")

@@ -178,3 +178,24 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(parsed["question"],"Question?")
         self.assertLessEqual(sum(len(x["untrusted_text"]) for x in parsed["untrusted_sources"]),12000)
         self.assertIn("untrusted",AIService.SYSTEM_PROMPT)
+
+    def test_pdf_worker_timeout_and_valid_pdf(self):
+        import io
+        import subprocess
+        from pypdf import PdfWriter
+        from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+        from app.services.safe_pdf import parse_pdf
+        writer=PdfWriter()
+        page=writer.add_blank_page(width=200,height=200)
+        font=DictionaryObject({NameObject("/Type"):NameObject("/Font"),
+                               NameObject("/Subtype"):NameObject("/Type1"),
+                               NameObject("/BaseFont"):NameObject("/Helvetica")})
+        page[NameObject("/Resources")]=DictionaryObject({NameObject("/Font"):DictionaryObject({NameObject("/F1"):writer._add_object(font)})})
+        content=DecodedStreamObject()
+        content.set_data(b"BT /F1 12 Tf 10 100 Td (Synthetic PDF evidence.) Tj ET")
+        page[NameObject("/Contents")]=writer._add_object(content)
+        buf=io.BytesIO();writer.write(buf)
+        self.assertIn("Synthetic PDF evidence",parse_pdf(buf.getvalue())[0]["text"])
+        with patch("app.services.safe_pdf.subprocess.run",side_effect=subprocess.TimeoutExpired("worker",15)):
+            with self.assertRaises(ValueError):
+                parse_pdf(buf.getvalue())
