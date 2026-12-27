@@ -89,7 +89,7 @@ async def list_question_history(limit: int = Query(50,ge=1,le=100), user_id: int
             """
             SELECT q.id, q.question, q.answer, q.sources, q.model_used, q.created_at, f.rating
             FROM questions q LEFT JOIN answer_feedback f ON f.question_id=q.id WHERE q.user_id = ?
-            ORDER BY q.id DESC 
+            ORDER BY q.id DESC
             LIMIT ?
             """,
             (user_id,limit)
