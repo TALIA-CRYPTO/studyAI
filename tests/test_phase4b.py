@@ -100,3 +100,9 @@ class Phase4BTests(unittest.TestCase):
         with patch.dict(os.environ,{"STUDYAI_MULTI_DOCUMENT":"1"}):
             result=self.ask("What is mitosis and how do ribosomes build proteins?",category="Biology")
             self.assertEqual(result["sources"],[])
+
+    def test_semantic_preserves_exact_context_and_normalized_stop_words(self):
+        self.note("Landforms","Weathering breaks nearby rocks down. Erosion wears away rock and soil.")
+        self.assertIn("wears away rock and soil",self.ask("What does erosion do?")["answer"])
+        self.note("Transactions","Isolation prevents concurrent transactions from interfering. Durability means committed changes survive a crash.")
+        self.assertIn("survive a crash",self.ask("What is durability in transactions?")["answer"])
