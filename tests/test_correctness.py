@@ -117,6 +117,36 @@ class RAGTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/questions").json()[0]["sources"],[])
         self.assertEqual(self.client.get("/api/stats").json()["recent_questions"][0]["sources"],[])
 
+    def test_shared_legacy_file_survives_one_document_delete(self):
+        first=self.note("First","Synthetic first distinct document.")
+        second=self.note("Second","Synthetic second distinct document.")
+        path=Path(self.tmp.name)/"shared.txt"
+        path.write_text("synthetic")
+        with database.get_db() as c:
+            c.execute("UPDATE documents SET file_path=?",(str(path),))
+        self.assertEqual(self.client.delete(f"/api/documents/{first}").status_code,200)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.client.get(f"/api/documents/{second}").status_code,200)
+
+    def test_failed_delete_preserves_file_and_index(self):
+        doc=self.note("First","Synthetic first distinct document.")
+        path=Path(self.tmp.name)/"original.txt"
+        path.write_text("synthetic")
+        with database.get_db() as c:
+            c.execute("UPDATE documents SET file_path=?",(str(path),))
+            c.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+        with self.assertRaises(Exception):
+            self.client.delete(f"/api/documents/{doc}")
+        self.assertTrue(path.exists())
+        self.assertEqual(self.client.get(f"/api/documents/{doc}").status_code,200)
+
+    def test_concurrent_duplicate_note_creates_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        payload={"title":"Duplicate","content":"Synthetic concurrent note text."}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses=list(pool.map(lambda _:self.client.post("/api/documents/notes",json=payload).status_code,range(2)))
+        self.assertEqual(sorted(statuses),[201,409])
+
     def test_summary_covers_late_document_sections(self):
         chunks=[{"chunk_index":i,"page_number":i+1,"content":f"Topic {i} illustrates a distinct important concept in this synthetic lesson."} for i in range(20)]
         result=AIService.generate_summary("Lesson",chunks)
