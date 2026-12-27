@@ -209,3 +209,13 @@ class Phase4BTests(unittest.TestCase):
         self.note("Computing","Computer memory stores information for processing.")
         with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1"}):
             self.assertIn("stores information",self.ask("What is memory in a computer?")["answer"])
+
+    def test_overlapping_distinct_excerpts_keep_both_exact_citations(self):
+        self.note("Science","Dark matter contains unknown particles. matter contains unknown particles.")
+        data=self.ask("What particles does matter contain?")
+        self.assertEqual(len(data["sources"]),1)
+        self.assertEqual(set(data["sources"][0]["snippet"].splitlines()),
+                         {"Dark matter contains unknown particles.","matter contains unknown particles."})
+        proof=self.client.get(f"/api/questions/{data['id']}/sources/{data['sources'][0]['chunk_id']}")
+        self.assertEqual(proof.status_code,200)
+        self.assertEqual(len(proof.json()["passages"]),2)
