@@ -52,7 +52,7 @@ class BrowserSecurityTest(unittest.TestCase):
                     page.locator('[data-tab="library"]').click()
                     expect(page.locator(".doc-card-title")).to_have_text(title)
                     self.assertEqual(page.locator(".doc-card-title img").count(),0)
-                    page.locator('[data-action="inspect"]').first.click()
+                    page.locator('#pane-library [data-action="inspect"]').first.click()
                     expect(page.locator(".chunk-item-content")).to_contain_text("<svg onload=")
                     self.assertEqual(page.locator(".chunk-item-content svg").count(),0)
                     self.assertIsNone(page.evaluate("window.xssExecuted"))

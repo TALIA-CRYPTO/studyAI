@@ -94,14 +94,14 @@ async def upload_document(
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute("BEGIN IMMEDIATE")
-    
+
             # Individual uploads have independent generated paths.
             # Check for duplicate
             cursor.execute("SELECT id, title FROM documents WHERE content_hash = ? AND user_id = ?", (content_hash,user_id))
             existing = cursor.fetchone()
             if existing:
                 raise HTTPException(409,"Document already exists in your library")
-    
+
             cursor.execute(
                 """
                 INSERT INTO documents (user_id, title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
@@ -110,7 +110,7 @@ async def upload_document(
                 (user_id, doc_title, filename, file_type, category or "General", tags or "", saved_path, char_count, word_count, content_hash)
             )
             doc_id = cursor.lastrowid
-    
+
             # Insert chunks with embeddings
             for chunk in chunks_data:
                 vec = EmbeddingService.get_local_embedding(chunk["content"])
@@ -122,10 +122,10 @@ async def upload_document(
                     """,
                     (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
                 )
-    
+
             cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
             doc_row = cursor.fetchone()
-    
+
             return DocumentOut(
                 id=doc_row["id"],
                 title=doc_row["title"],
@@ -205,7 +205,7 @@ async def list_documents(category: Optional[str] = None, user_id: int = Depends(
     with get_db() as conn:
         cursor = conn.cursor()
         sql = """
-            SELECT d.*, COUNT(c.id) AS chunk_count 
+            SELECT d.*, COUNT(c.id) AS chunk_count
             FROM documents d
             LEFT JOIN document_chunks c ON d.id = c.document_id
             WHERE d.user_id = ?

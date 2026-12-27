@@ -208,3 +208,17 @@ class SecurityTests(unittest.TestCase):
         for _ in range(10):
             self.assertEqual(self.client.post("/api/auth/login",json={"username":"nonexistent","password":"wrong"}).status_code,401)
         self.assertEqual(self.client.post("/api/auth/login",json={"username":"nonexistent","password":"wrong"}).status_code,429)
+
+    def test_cloud_provider_explicit_selection_never_uses_other_key(self):
+        a=self.register("clouduser")
+        self.note(a)
+        self.assertEqual(a.post("/api/settings",json={"default_provider":"openai"}).status_code,200)
+        with patch.dict(os.environ,{"STUDYAI_ENABLE_CLOUD":"1","GEMINI_API_KEY":"synthetic-gemini-key","OPENAI_API_KEY":"synthetic-openai-key"}):
+            with patch.object(AIService,"call_openai",AsyncMock(return_value="Synthetic answer")) as openai, patch.object(AIService,"call_gemini",AsyncMock(return_value="Unexpected answer")) as gemini:
+                r=a.post("/api/questions",json={"question":"What is chlorophyll?"})
+                self.assertEqual(r.status_code,200)
+                self.assertEqual(openai.await_count,1)
+                self.assertEqual(gemini.await_count,0)
+                self.assertEqual(openai.call_args.args[1],"synthetic-openai-key")
+                self.assertNotIn("synthetic-openai-key",openai.call_args.args[0])
+                self.assertNotIn("synthetic-openai-key",r.text)
