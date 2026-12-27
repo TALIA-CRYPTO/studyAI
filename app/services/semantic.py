@@ -25,7 +25,7 @@ ALIASES = {
     "heartbeat": ("liveness signal","keepalive","keep alive signal","heartbeat signal"),
     "acknowledgment": ("acknowledgement","ack","receipt","confirmation of receipt"),
     "retransmit": ("resend","retransmission","retransmitting","retransmitted"),
-    "missing": ("absent","absence","fail to arrive","fails to arrive","failed to arrive","not received","did not arrive"),
+    "missing": ("missed","absent","absence","fail to arrive","fails to arrive","failed to arrive","not received","did not arrive"),
     "network": ("communication network","networked system"),
     "function": ("routine","subroutine","procedure","method"),
     "return": ("returns","returned","returning","return value","result"),
@@ -104,10 +104,13 @@ ALIASES = {
 # Question framing only. Do not discard subject terms, units, negation or numbers.
 QUERY_FILLER = frozenset("""
 you your please calculate compute measure high much many often rapidly point
+s during really currently
 times timepoint exactly describe give explain list compare both current earlier
 different report specification worksheet claim claims says say example fictional
 """.split()) | STOP
 
+_NORMALIZED_STOP=frozenset(normalize(word) for word in STOP)
+_NORMALIZED_FILLER=frozenset(normalize(word) for word in QUERY_FILLER)
 _WORDS=re.compile(r"[^\W_]+", re.UNICODE)
 _TRIE={}
 for canonical, variants in ALIASES.items():
@@ -136,14 +139,14 @@ def concepts(text):
             if "" in node:
                 best=node[""];end=j
         word=best if best is not None else words[i]
-        if word not in STOP:
+        if word not in STOP and word not in _NORMALIZED_STOP:
             output.append(word)
         i=end
     return output
 
 
 def query_concepts(question):
-    return list(dict.fromkeys(word for word in concepts(academic_question(question)) if word not in QUERY_FILLER))
+    return list(dict.fromkeys(word for word in concepts(academic_question(question)) if word not in QUERY_FILLER and word not in _NORMALIZED_FILLER))
 
 
 def coverage(query,content):

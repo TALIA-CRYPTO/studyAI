@@ -179,7 +179,9 @@ The server independently validates every selected quote and constructs the answe
                 if item.quote in seen:continue
                 selected.append(item);seen.add(item.quote)
                 if len(selected)==4:break
-            return selected
+            if selected:
+                return selected
+            # Preserve exact lexical/context evidence when concept matching finds none.
         query=question_terms(question)
         if not query:
             return []
