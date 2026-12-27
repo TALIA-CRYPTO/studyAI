@@ -1,4 +1,4 @@
-from app.services import reviews, document_editing
+from app.services import reviews, document_editing, study_dashboard
 from typing import Dict, Any
 from fastapi import APIRouter, Depends
 from app.database import get_db
@@ -14,6 +14,7 @@ router = APIRouter(tags=["stats_and_settings"])
 async def get_dashboard_stats(user_id: int = Depends(require_user)):
     """Returns overview metrics, recent documents, and recent questions for the dashboard."""
     with get_db() as conn:
+        conn.execute("BEGIN")
         cursor = conn.cursor()
 
         # Counts
@@ -84,7 +85,8 @@ async def get_dashboard_stats(user_id: int = Depends(require_user)):
             total_questions=total_questions,
             categories=categories,
             recent_documents=recent_docs,
-            recent_questions=recent_qs
+            recent_questions=recent_qs,
+            study_dashboard=study_dashboard.build(conn,user_id,total_docs,total_questions) if study_dashboard.enabled() else None
         )
 
 

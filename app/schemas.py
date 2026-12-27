@@ -256,6 +256,29 @@ class QuizResponse(BaseModel):
 
 # --- Stats & Settings ---
 
+class RecentReview(BaseModel):
+    id: int
+    question: str
+    category: str
+    last_review_at: int
+    last_rating: Literal["again","hard","good","easy"]
+
+
+class RecentFeedback(BaseModel):
+    question_id: int
+    question: str
+    rating: FeedbackRating
+    updated_at: int
+
+
+class StudyDashboard(BaseModel):
+    reviews: Optional[ReviewOverview] = None
+    recent_reviews: List[RecentReview]
+    feedback_counts: Optional[dict[str,int]] = None
+    recent_feedback: List[RecentFeedback]
+    recommended_action: Literal["review_due","practice_subject","revisit_feedback","add_document","create_deck","ask_question","continue_studying"]
+
+
 class DashboardStats(BaseModel):
     total_documents: int
     total_notes: int
@@ -264,6 +287,7 @@ class DashboardStats(BaseModel):
     categories: List[str]
     recent_documents: List[DocumentOut]
     recent_questions: List[QuestionHistoryItem]
+    study_dashboard: Optional[StudyDashboard] = None
 
 
 class SettingsUpdate(BaseModel):
