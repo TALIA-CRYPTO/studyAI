@@ -37,3 +37,19 @@ class ReleaseTests(unittest.TestCase):
             other=Path(tmp)/'other';other.mkdir()
             (data/'uploads').symlink_to(other,target_is_directory=True)
             with self.assertRaises(ValueError):release.validate_storage(data)
+
+    def test_controlled_onboarding_can_disable_signup_without_disabling_login(self):
+        from app.security import _windows
+        _windows.clear()
+        with tempfile.TemporaryDirectory() as tmp,patch.object(database,'DB_PATH',str(Path(tmp)/'test.db')):
+            database.init_db()
+            client=TestClient(app,base_url='https://testserver',headers={'X-StudyAI-Request':'1'})
+            self.addCleanup(client.close)
+            creds={'username':'synthetic','password':'synthetic-test-passphrase'}
+            with patch.dict(os.environ,{'STUDYAI_REGISTRATION_ENABLED':'1'}):
+                self.assertEqual(client.post('/api/auth/register',json=creds).status_code,201)
+            with patch.dict(os.environ,{'STUDYAI_REGISTRATION_ENABLED':'0'}):
+                self.assertEqual(client.get('/api/auth/config').json(),{'registration_enabled':False})
+                self.assertEqual(client.post('/api/auth/register',json={'username':'other', 'password':'synthetic-test-passphrase'}).status_code,403)
+                self.assertEqual(client.post('/api/auth/logout').status_code,204)
+                self.assertEqual(client.post('/api/auth/login',json=creds).status_code,200)
