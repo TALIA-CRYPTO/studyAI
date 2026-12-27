@@ -24,17 +24,17 @@ class DocumentProcessor:
     def clean_text(text: str) -> str:
         """Cleans extracted text while preserving meaningful structure.
 
-        - Normalizes Unicode (NFKC)
+        - Normalizes Unicode (NFC), preserving compatibility characters
         - Removes control characters except newline and tab
         - Normalizes Windows line breaks to Unix
         - Removes repeated excessive blank lines
-        - Strips whitespace from each line
+        - Strips trailing whitespace, retaining indentation
         """
         if not text:
             return ""
 
         # Normalize unicode
-        text = unicodedata.normalize("NFKC", text)
+        text = unicodedata.normalize("NFC", text)
 
         # Replace Windows / Mac line endings
         text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -43,7 +43,7 @@ class DocumentProcessor:
         text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", text)
 
         # Strip trailing/leading spaces on lines
-        lines = [line.strip() for line in text.split("\n")]
+        lines = [line.rstrip() for line in text.split("\n")]
 
         # Collapse 3+ empty lines into 2
         cleaned_lines = []
@@ -57,7 +57,7 @@ class DocumentProcessor:
                 consecutive_empty = 0
                 cleaned_lines.append(line)
 
-        cleaned_text = "\n".join(cleaned_lines).strip()
+        cleaned_text = "\n".join(cleaned_lines).strip("\n")
         return cleaned_text
 
     @classmethod
@@ -103,73 +103,35 @@ class DocumentProcessor:
         chunk_size: int = 500,
         chunk_overlap: int = 100
     ) -> List[Dict[str, Any]]:
-        """Splits document text into semantic chunks respecting paragraphs and sentences.
-        Tracks page_number and chunk_index.
+        """Lossless overlapping windows, preferring paragraph/sentence/word boundaries.
+
+        Preserve page numbers and exact text. A hard split handles an arbitrarily
+        long word or sentence. Each next window advances by at least one character.
         """
+        if not isinstance(chunk_size,int) or not isinstance(chunk_overlap,int) or chunk_size <= 0 or not 0 <= chunk_overlap < chunk_size:
+            raise ValueError("Require chunk_size > 0 and 0 <= chunk_overlap < chunk_size")
         chunks = []
-        chunk_index = 0
-
-        for page_info in pages_content:
-            page_num = page_info["page_number"]
-            page_text = page_info["text"]
-
-            # Split into natural paragraphs first
-            paragraphs = [p.strip() for p in page_text.split("\n\n") if p.strip()]
-
-            current_chunk = ""
-            for para in paragraphs:
-                # If paragraph fits comfortably in current chunk
-                if len(current_chunk) + len(para) + 2 <= chunk_size:
-                    if current_chunk:
-                        current_chunk += "\n\n" + para
-                    else:
-                        current_chunk = para
-                else:
-                    # Current chunk is full, commit it
-                    if current_chunk:
-                        chunks.append({
-                            "chunk_index": chunk_index,
-                            "page_number": page_num,
-                            "content": current_chunk,
-                            "char_count": len(current_chunk)
-                        })
-                        chunk_index += 1
-
-                        # Carry over overlap if possible
-                        if len(current_chunk) > chunk_overlap:
-                            overlap_text = current_chunk[-chunk_overlap:].strip()
-                            # Try to cut at word boundary
-                            if " " in overlap_text:
-                                overlap_text = overlap_text.split(" ", 1)[-1]
-                            current_chunk = overlap_text + "\n" + para
-                        else:
-                            current_chunk = para
-                    else:
-                        # Paragraph itself is longer than chunk_size, split by sentences or words
-                        sentences = re.split(r"(?<=[.!?]) +", para)
-                        sub_chunk = ""
-                        for sent in sentences:
-                            if len(sub_chunk) + len(sent) + 1 <= chunk_size:
-                                sub_chunk = (sub_chunk + " " + sent).strip()
-                            else:
-                                if sub_chunk:
-                                    chunks.append({
-                                        "chunk_index": chunk_index,
-                                        "page_number": page_num,
-                                        "content": sub_chunk,
-                                        "char_count": len(sub_chunk)
-                                    })
-                                    chunk_index += 1
-                                sub_chunk = sent
-                        current_chunk = sub_chunk
-
-            if current_chunk:
-                chunks.append({
-                    "chunk_index": chunk_index,
-                    "page_number": page_num,
-                    "content": current_chunk,
-                    "char_count": len(current_chunk)
-                })
-                chunk_index += 1
-
+        for page in pages_content:
+            text = page["text"]
+            if not text.strip():
+                continue
+            start = 0
+            while start < len(text):
+                end = min(start + chunk_size, len(text))
+                if end < len(text):
+                    earliest = start + max(chunk_overlap + 1, int(chunk_size * .60))
+                    window = text[start:end]
+                    # Prefer a natural boundary near the end of the allowed window.
+                    for pattern in (r"\n\n+", r"(?<=[.!?])\s+", r"\n", r"\s+"):
+                        boundaries = [start+m.end() for m in re.finditer(pattern,window)
+                                      if start+m.end() >= earliest]
+                        if boundaries:
+                            end = boundaries[-1]
+                            break
+                content = text[start:end]
+                chunks.append({"chunk_index":len(chunks),"page_number":page["page_number"],
+                               "content":content,"char_count":len(content)})
+                if end == len(text):
+                    break
+                start = end - chunk_overlap
         return chunks

@@ -112,18 +112,29 @@ class EmbeddingService:
     @staticmethod
     def cosine_similarity(v1: List[float], v2: List[float]) -> float:
         """Computes cosine similarity between two vectors."""
-        if not v1 or not v2 or len(v1) != len(v2):
+        # Invalid or non-finite stored vectors must never receive a relevance boost.
+        if not isinstance(v1,list) or not isinstance(v2,list) or not v1 or len(v1) != len(v2):
             return 0.0
-
-        dot = 0.0
-        norm1 = 0.0
-        norm2 = 0.0
-        for a, b in zip(v1, v2):
-            dot += a * b
-            norm1 += a * a
-            norm2 += b * b
-
+        if any(type(x) not in (int,float) or not math.isfinite(x) for vector in (v1,v2) for x in vector):
+            return 0.0
+        dot = sum(a*b for a,b in zip(v1,v2))
+        norm1 = math.hypot(*v1)
+        norm2 = math.hypot(*v2)
         if norm1 <= 1e-9 or norm2 <= 1e-9:
             return 0.0
+        score = dot / norm1 / norm2
+        return max(0.0,min(1.0,score)) if math.isfinite(score) else 0.0
 
-        return max(0.0, min(1.0, dot / (math.sqrt(norm1) * math.sqrt(norm2))))
+    @classmethod
+    def decode_local_embedding(cls, encoded: str):
+        """Accept only the existing, known local vector format (no auto-reindex)."""
+        try:
+            vector = json.loads(encoded)
+            if (isinstance(vector,list) and len(vector)==cls.VECTOR_DIM and
+                all(type(x) in (int,float) and math.isfinite(x) and abs(x)<=1.000001 for x in vector)):
+                norm=math.hypot(*vector)
+                if norm<=1e-9 or abs(norm-1.0)<=1e-5:
+                    return vector
+        except (ValueError, TypeError, OverflowError):
+            pass
+        return None
