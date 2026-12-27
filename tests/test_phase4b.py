@@ -69,3 +69,34 @@ class Phase4BTests(unittest.TestCase):
         with patch.dict(os.environ,{"STUDYAI_SEMANTIC_RETRIEVAL":"0"}):
             result=self.ask("What is the distance around a rectangle?")
             self.assertFalse(result["sources"])
+
+    def test_multi_document_recovers_disjoint_subquestions(self):
+        a=self.note("Cell division","Mitosis is cell division producing genetically identical daughter cells.")
+        b=self.note("Protein production","Ribosomes build proteins by translating messenger RNA.")
+        for i in range(4):
+            self.note(f"Other protein note {i}",f"Ribosomes build proteins in cells. Synthetic detail number {i}.")
+        with patch.dict(os.environ,{"STUDYAI_MULTI_DOCUMENT":"1"}):
+            question="What is mitosis and how do ribosomes build proteins?"
+            result=self.ask(question)
+            docs={s["document_id"] for s in result["sources"]}
+            self.assertIn(a,docs)
+            self.assertIn(b,docs)
+            self.assertIn("Mitosis is cell division",result["answer"])
+            self.assertIn("translating messenger RNA",result["answer"])
+            retrieval=self.client.get("/api/search",params={"q":question,"top_k":4}).json()["results"]
+            self.assertTrue({a,b}<={r["document_id"] for r in retrieval})
+
+    def test_multi_document_requires_evidence_for_all_clauses(self):
+        self.note("Cell division","Mitosis is cell division producing genetically identical daughter cells.")
+        self.note("Other topic","Ribosomes build proteins by translating messenger RNA.")
+        with patch.dict(os.environ,{"STUDYAI_MULTI_DOCUMENT":"1"}):
+            result=self.ask("What is mitosis and what is the lunar surface temperature?")
+            self.assertEqual(result["sources"],[])
+            self.assertIn("couldn't find enough information",result["answer"])
+
+    def test_multidocument_respects_filters_when_second_fact_is_excluded(self):
+        self.note("Cell division","Mitosis is cell division producing genetically identical daughter cells.",category="Biology")
+        self.note("Protein production","Ribosomes build proteins by translating messenger RNA.",category="Other")
+        with patch.dict(os.environ,{"STUDYAI_MULTI_DOCUMENT":"1"}):
+            result=self.ask("What is mitosis and how do ribosomes build proteins?",category="Biology")
+            self.assertEqual(result["sources"],[])
