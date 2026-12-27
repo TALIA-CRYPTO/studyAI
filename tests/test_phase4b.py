@@ -204,3 +204,8 @@ class Phase4BTests(unittest.TestCase):
             missing=asyncio.run(AIService.answer_question("What is the motor mass in kilograms?",chunks,"openai","synthetic-key"))
             self.assertFalse(missing.evidence)
             self.assertEqual(call.await_count,1)
+
+    def test_ordinary_preposition_does_not_imply_electrical_unit(self):
+        self.note("Computing","Computer memory stores information for processing.")
+        with patch.dict(os.environ,{"STUDYAI_STRICT_ABSTENTION":"1"}):
+            self.assertIn("stores information",self.ask("What is memory in a computer?")["answer"])
