@@ -81,3 +81,33 @@ class DocumentEditTests(unittest.TestCase):
             self.assertFalse(any(p.exists() for p in original_files))
             self.assertIn('replacement synthetic pigment',self.alice.get(f'/api/documents/{doc}').json()['chunks'][0]['content'])
             self.assertFalse(self.alice.get('/api/questions').json()[0]['sources'])
+
+    def test_concurrent_edit_commits_once_and_metadata_only_reuses_index(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from app.services.embeddings import EmbeddingService
+        doc=self.case.note()
+        url=f'/api/documents/{doc}/edit'
+        old=self.alice.get(f'/api/documents/{doc}').json()['chunks']
+        def change(i):
+            return self.alice.patch(url,json={'revision':0,'title':f'Updated {i}'})
+        with patch.object(EmbeddingService,'get_local_embedding',side_effect=AssertionError('Metadata should not embed')),ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(change,range(2)))
+        self.assertEqual(sorted(r.status_code for r in results),[200,409])
+        self.assertEqual(self.alice.get(url).json()['revision'],1)
+        self.assertEqual(self.alice.get(f'/api/documents/{doc}').json()['chunks'],old)
+
+
+class DocumentRevisionMigrationTests(unittest.TestCase):
+    def test_pre4d_document_schema_preserved(self):
+        import sqlite3,tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp,patch.object(database,'DB_PATH',str(Path(tmp)/'old.db')):
+            with sqlite3.connect(database.DB_PATH) as conn:
+                conn.execute("""CREATE TABLE documents(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER DEFAULT 1,
+                 title TEXT NOT NULL,filename TEXT,file_type TEXT NOT NULL,category TEXT DEFAULT 'General',tags TEXT DEFAULT '',
+                 file_path TEXT,char_count INTEGER DEFAULT 0,word_count INTEGER DEFAULT 0,content_hash TEXT,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+                conn.execute("INSERT INTO documents(id,user_id,title,file_type) VALUES(5,7,'Synthetic legacy','note')")
+                prior=conn.execute('SELECT * FROM documents').fetchone()
+            for _ in range(2):database.init_db()
+            with sqlite3.connect(database.DB_PATH) as conn:
+                self.assertEqual(conn.execute('SELECT * FROM documents').fetchone(),prior+(0,))
