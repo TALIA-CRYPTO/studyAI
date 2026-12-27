@@ -111,3 +111,70 @@ class SecurityTests(unittest.TestCase):
         r = a.post("/api/questions",json={"question":"What is a marigold?"})
         self.assertEqual(r.status_code,200)
         self.assertNotIn("TEST-INJECTION-MARKER",r.json()["answer"])
+
+    def test_rate_limit_and_body_limit(self):
+        a = self.register("rateuser")
+        self.note(a)
+        for _ in range(12):
+            self.assertEqual(a.post("/api/questions",json={"question":"chlorophyll"}).status_code,200)
+        response=a.post("/api/questions",json={"question":"chlorophyll"})
+        self.assertEqual(response.status_code,429)
+        self.assertIn("retry-after",response.headers)
+        self.assertEqual(a.post("/api/documents/notes",content=b"x"*(512*1024+1),
+                                headers={"Content-Type":"application/json"}).status_code,413)
+
+    def test_expired_session_and_password_storage(self):
+        import time
+        from app.security import COOKIE
+        a=self.register("expiryuser")
+        token=a.cookies.get(COOKIE)
+        with database.get_db() as conn:
+            encoded=conn.execute("SELECT password_hash FROM users").fetchone()[0]
+            self.assertNotIn(PASSWORD,encoded)
+            stored=conn.execute("SELECT token_hash FROM sessions").fetchone()[0]
+            self.assertNotEqual(stored,token)
+            conn.execute("UPDATE sessions SET expires_at=?",(int(time.time())-1,))
+        self.assertEqual(a.get("/api/documents").status_code,401)
+
+    def test_uploads_are_independent_across_users(self):
+        a,b=self.register("uploadalice"),self.register("uploadbob")
+        payload={"file":("file.txt",b"Synthetic document content for upload.","text/plain")}
+        r1=a.post("/api/documents/upload",files=payload)
+        r2=b.post("/api/documents/upload",files=payload)
+        self.assertEqual(r1.status_code,201)
+        self.assertEqual(r2.status_code,201)
+        self.assertEqual(a.post("/api/documents/upload",files=payload).status_code,409)
+        with database.get_db() as conn:
+            files=[row[0] for row in conn.execute("SELECT file_path FROM documents ORDER BY id")]
+        self.assertNotEqual(files[0],files[1])
+        self.assertEqual(a.delete(f"/api/documents/{r1.json()['id']}").status_code,200)
+        self.assertTrue(Path(files[1]).is_file())
+        self.assertFalse(Path(files[0]).exists())
+
+    def test_missing_csrf_header_and_no_wildcard_cors(self):
+        a=self.register("csrfuser")
+        self.assertEqual(a.post("/api/documents/notes",headers={"X-StudyAI-Request":""},
+                                json={"title":"test","content":"test"}).status_code,403)
+        r=a.options("/api/documents",headers={"Origin":"https://evil.invalid","Access-Control-Request-Method":"DELETE"})
+        self.assertNotIn("access-control-allow-origin",r.headers)
+        self.assertIn("script-src 'self'",a.get("/").headers["content-security-policy"])
+
+    def test_settings_isolation_and_cloud_disabled_by_default(self):
+        a,b=self.register("provideralice"),self.register("providerbob")
+        self.assertEqual(a.post("/api/settings",json={"default_provider":"gemini"}).status_code,200)
+        self.assertEqual(b.get("/api/settings").json()["default_provider"],"local_simulated")
+        with patch.dict(os.environ,{"STUDYAI_ENABLE_CLOUD":"0","GEMINI_API_KEY":"synthetic-test-key"}):
+            self.assertEqual(a.post("/api/questions",json={"question":"example"}).status_code,409)
+            self.assertFalse(b.get("/api/settings").json()["gemini_api_key_configured"])
+        invalid=a.post("/api/settings",json={"gemini_api_key":"synthetic-secret-marker"})
+        self.assertEqual(invalid.status_code,422)
+        self.assertNotIn("synthetic-secret-marker",invalid.text)
+
+    def test_prompt_data_boundary_and_context_budget(self):
+        import json
+        chunks=[{"chunk_id":i,"document_title":"untrusted title","page_number":1,
+                 "content":"x"*6000} for i in range(12)]
+        parsed=json.loads(AIService.build_rag_prompt("Question?",chunks))
+        self.assertEqual(parsed["question"],"Question?")
+        self.assertLessEqual(sum(len(x["untrusted_text"]) for x in parsed["untrusted_sources"]),12000)
+        self.assertIn("untrusted",AIService.SYSTEM_PROMPT)

@@ -2,7 +2,7 @@ import json
 from typing import List
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from app.database import get_db
-from app.security import require_user
+from app.security import require_user, rate_limit
 from app.providers import resolve_provider
 from app.schemas import (
     QuestionRequest, QuestionResponse, QuestionHistoryItem, SourceCitation
@@ -23,6 +23,8 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
     with get_db() as conn:
         cursor = conn.cursor()
         provider, api_key = resolve_provider(conn, user_id, payload.provider)
+        if provider != "local_simulated":
+            rate_limit("cloud:global",60,3600)
 
         # Retrieve top relevant chunks from knowledge base
         retrieved_chunks = await SearchService.search_chunks(
@@ -34,6 +36,9 @@ async def ask_question(payload: QuestionRequest, user_id: int = Depends(require_
             top_k=payload.top_k or 4,
             mode="hybrid"
         )
+
+        # Bound per-request context for legacy documents as well as new uploads.
+        retrieved_chunks = [dict(c,content=c["content"][:2000]) for c in retrieved_chunks[:6]]
 
         # Generate AI answer with sources
         answer_text, model_name, confidence = await AIService.answer_question(
