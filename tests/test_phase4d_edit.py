@@ -56,3 +56,28 @@ class DocumentEditTests(unittest.TestCase):
         self.assertEqual(self.alice.patch(url,json={'revision':0,'title':'New'},headers={'X-StudyAI-Request':''}).status_code,403)
         with patch.dict(os.environ,{'STUDYAI_DOCUMENT_EDITING':'0'}):
             self.assertEqual(self.alice.get(url).status_code,404)
+
+    def test_uploaded_replacement_is_scoped_atomic_and_validated(self):
+        import tempfile
+        from pathlib import Path
+        from app.routes import documents
+        with tempfile.TemporaryDirectory() as upload_dir,patch.object(documents,'UPLOADS_DIR',upload_dir):
+            first=self.alice.post('/api/documents/upload',files={'file':('original.txt',b'Chlorophyll is an original synthetic pigment.','text/plain')})
+            self.assertEqual(first.status_code,201)
+            doc=first.json()['id']
+            original_files=set(Path(upload_dir).iterdir())
+            url=f'/api/documents/{doc}/replace'
+            data={'revision':'0'}
+            replacement={'file':('replacement.txt',b'Chlorophyll is a replacement synthetic pigment.','text/plain')}
+            self.assertEqual(self.bob.post(url,data=data,files=replacement).status_code,404)
+            self.assertEqual(self.alice.post(url,data=data,files={'file':('../bad.txt',b'Invalid','text/plain')}).status_code,400)
+            self.assertEqual(set(Path(upload_dir).iterdir()),original_files)
+            answer=self.case.ask()
+            r=self.alice.post(url,data=data,files=replacement)
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()['revision'],1)
+            self.assertEqual(self.alice.post(url,data=data,files=replacement).status_code,409)
+            self.assertEqual(len(list(Path(upload_dir).iterdir())),1)
+            self.assertFalse(any(p.exists() for p in original_files))
+            self.assertIn('replacement synthetic pigment',self.alice.get(f'/api/documents/{doc}').json()['chunks'][0]['content'])
+            self.assertFalse(self.alice.get('/api/questions').json()[0]['sources'])
