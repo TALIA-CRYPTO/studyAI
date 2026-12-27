@@ -1,6 +1,8 @@
 import os
 import json
-import shutil
+import uuid
+from pathlib import Path
+from starlette.concurrency import run_in_threadpool
 from typing import List, Optional
 from fastapi import Depends, APIRouter, UploadFile, File, Form, HTTPException, status
 from app.database import get_db, UPLOADS_DIR
@@ -19,44 +21,52 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 @router.post("/upload", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
-    title: Optional[str] = Form(None),
-    category: Optional[str] = Form("General"),
-    tags: Optional[str] = Form(""),
+    title: Optional[str] = Form(None,max_length=255),
+    category: Optional[str] = Form("General",max_length=100),
+    tags: Optional[str] = Form("",max_length=500),
     user_id: int = Depends(require_user)
 ):
     """Uploads and processes a document (PDF, TXT, MD)."""
     filename = file.filename or "uploaded_file"
+    if len(filename)>255 or not filename or any(ord(ch)<32 for ch in filename) or "/" in filename or chr(92) in filename or filename in (".",".."):
+        raise HTTPException(400,"Invalid filename")
     ext = os.path.splitext(filename)[1].lower()
 
     if ext not in DocumentProcessor.ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file type '{ext}'. Allowed types: {', '.join(DocumentProcessor.ALLOWED_EXTENSIONS)}"
+            detail="Unsupported file type. Use PDF, TXT or MD."
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(DocumentProcessor.MAX_FILE_SIZE+1)
     if len(file_bytes) > DocumentProcessor.MAX_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File size exceeds maximum allowed size (25MB)."
         )
 
+    if ext==".pdf" and not file_bytes.startswith(b"%PDF-"):
+        raise HTTPException(400,"Invalid PDF signature")
+    if ext!=".pdf" and b"\x00" in file_bytes:
+        raise HTTPException(400,"Invalid text document")
     doc_title = title.strip() if title and title.strip() else os.path.splitext(filename)[0]
 
     # Extract text based on file type
     try:
         if ext == ".pdf":
-            pages_content = DocumentProcessor.extract_from_pdf(file_bytes)
+            pages_content = await run_in_threadpool(DocumentProcessor.extract_from_pdf,file_bytes)
             file_type = "pdf"
         else:
-            text_str = file_bytes.decode("utf-8", errors="replace")
+            text_str = file_bytes.decode("utf-8", errors="strict")
             pages_content = DocumentProcessor.extract_from_text(text_str)
             file_type = "txt" if ext == ".txt" else "md"
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unable to read document. Check its format and limits.")
 
     # Combine text for stats and duplicate detection
     full_text = "\n\n".join([p["text"] for p in pages_content])
+    if len(full_text)>DocumentProcessor.MAX_EXTRACTED_CHARS:
+        raise HTTPException(413,"Extracted document exceeds limit")
     content_hash = DocumentProcessor.compute_hash(full_text)
     char_count = len(full_text)
     word_count = len(full_text.split())
@@ -70,61 +80,69 @@ async def upload_document(
         )
 
     # Save original file to disk
-    safe_filename = f"{content_hash[:10]}_{filename}"
+    safe_filename = f"{user_id}_{uuid.uuid4().hex}{ext}"
     saved_path = os.path.join(UPLOADS_DIR, safe_filename)
     try:
-        with open(saved_path, "wb") as f:
+        with open(saved_path, "xb") as f:
             f.write(file_bytes)
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to store file: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to store file")
 
-    # Store in database
-    with get_db() as conn:
-        cursor = conn.cursor()
-
-        # Check for duplicate
-        cursor.execute("SELECT id, title FROM documents WHERE content_hash = ? AND user_id = ?", (content_hash,user_id))
-        existing = cursor.fetchone()
-        if existing:
-            # We allow it, but we can append (Copy) to title if desired or inform user
-            pass
-
-        cursor.execute(
-            """
-            INSERT INTO documents (user_id, title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (user_id, doc_title, filename, file_type, category or "General", tags or "", saved_path, char_count, word_count, content_hash)
-        )
-        doc_id = cursor.lastrowid
-
-        # Insert chunks with embeddings
-        for chunk in chunks_data:
-            vec = EmbeddingService.get_local_embedding(chunk["content"])
-            vec_json = json.dumps(vec)
+    try:
+        # Store in database
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+    
+            # Individual uploads have independent generated paths.
+            # Check for duplicate
+            cursor.execute("SELECT id, title FROM documents WHERE content_hash = ? AND user_id = ?", (content_hash,user_id))
+            existing = cursor.fetchone()
+            if existing:
+                raise HTTPException(409,"Document already exists in your library")
+    
             cursor.execute(
                 """
-                INSERT INTO document_chunks (document_id, chunk_index, page_number, content, char_count, embedding)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO documents (user_id, title, filename, file_type, category, tags, file_path, char_count, word_count, content_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
+                (user_id, doc_title, filename, file_type, category or "General", tags or "", saved_path, char_count, word_count, content_hash)
             )
-
-        cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
-        doc_row = cursor.fetchone()
-
-        return DocumentOut(
-            id=doc_row["id"],
-            title=doc_row["title"],
-            filename=doc_row["filename"],
-            file_type=doc_row["file_type"],
-            category=doc_row["category"],
-            tags=doc_row["tags"],
-            char_count=doc_row["char_count"],
-            word_count=doc_row["word_count"],
-            chunk_count=len(chunks_data),
-            created_at=str(doc_row["created_at"])
-        )
+            doc_id = cursor.lastrowid
+    
+            # Insert chunks with embeddings
+            for chunk in chunks_data:
+                vec = EmbeddingService.get_local_embedding(chunk["content"])
+                vec_json = json.dumps(vec)
+                cursor.execute(
+                    """
+                    INSERT INTO document_chunks (document_id, chunk_index, page_number, content, char_count, embedding)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (doc_id, chunk["chunk_index"], chunk["page_number"], chunk["content"], chunk["char_count"], vec_json)
+                )
+    
+            cursor.execute("SELECT * FROM documents WHERE id = ? AND user_id = ?", (doc_id,user_id))
+            doc_row = cursor.fetchone()
+    
+            return DocumentOut(
+                id=doc_row["id"],
+                title=doc_row["title"],
+                filename=doc_row["filename"],
+                file_type=doc_row["file_type"],
+                category=doc_row["category"],
+                tags=doc_row["tags"],
+                char_count=doc_row["char_count"],
+                word_count=doc_row["word_count"],
+                chunk_count=len(chunks_data),
+                created_at=str(doc_row["created_at"])
+            )
+    except Exception:
+        try:
+            os.unlink(saved_path)
+        except OSError:
+            pass
+        raise
 
 
 @router.post("/notes", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
@@ -272,7 +290,7 @@ async def delete_document(document_id: int, user_id: int = Depends(require_user)
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
         file_path = row["file_path"]
-        if file_path and os.path.exists(file_path):
+        if file_path and Path(file_path).resolve().parent == Path(UPLOADS_DIR).resolve() and not os.path.islink(file_path) and os.path.exists(file_path):
             try:
                 os.remove(file_path)
             except Exception:

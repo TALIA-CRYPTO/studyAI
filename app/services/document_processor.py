@@ -11,6 +11,8 @@ class DocumentProcessor:
 
     ALLOWED_EXTENSIONS = {".txt", ".pdf", ".md"}
     MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
+    MAX_EXTRACTED_CHARS = 1_000_000
+    MAX_PDF_PAGES = 300
 
     @staticmethod
     def compute_hash(text: str) -> str:
@@ -64,9 +66,15 @@ class DocumentProcessor:
         pages_content = []
         try:
             reader = PdfReader(io.BytesIO(file_bytes))
+            if reader.is_encrypted or len(reader.pages)>cls.MAX_PDF_PAGES:
+                raise ValueError("Encrypted or oversized PDF")
+            total=0
             for idx, page in enumerate(reader.pages):
                 page_text = page.extract_text() or ""
                 cleaned = cls.clean_text(page_text)
+                total+=len(cleaned)
+                if total>cls.MAX_EXTRACTED_CHARS:
+                    raise ValueError("Extracted PDF too large")
                 if cleaned:
                     pages_content.append({
                         "page_number": idx + 1,

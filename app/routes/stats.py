@@ -39,6 +39,7 @@ async def get_dashboard_stats(user_id: int = Depends(require_user)):
             SELECT d.*, COUNT(c.id) AS chunk_count 
             FROM documents d
             LEFT JOIN document_chunks c ON d.id = c.document_id
+            WHERE d.user_id=?
             GROUP BY d.id
             ORDER BY d.id DESC
             LIMIT 5
