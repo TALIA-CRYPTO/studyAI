@@ -97,6 +97,20 @@ class DocumentEditTests(unittest.TestCase):
         self.assertEqual(self.alice.get(f'/api/documents/{doc}').json()['chunks'],old)
 
 
+    def test_answer_commit_revalidates_concurrent_metadata_change(self):
+        from app.services.ai import AIService
+        doc=self.case.note()
+        original=AIService.answer_question
+        async def rename(*args,**kwargs):
+            result=await original(*args,**kwargs)
+            with database.get_db() as conn:
+                conn.execute("UPDATE documents SET title='Renamed during request', revision=revision+1 WHERE id=?",(doc,))
+            return result
+        with patch.object(AIService,'answer_question',side_effect=rename):
+            answer=self.case.ask()
+        self.assertEqual(answer['sources'][0]['document_title'],'Renamed during request')
+
+
 class DocumentRevisionMigrationTests(unittest.TestCase):
     def test_pre4d_document_schema_preserved(self):
         import sqlite3,tempfile
