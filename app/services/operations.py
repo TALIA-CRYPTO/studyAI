@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,6 +26,11 @@ def verify_database(path):
             raise ValueError("Database integrity verification failed")
 
 
+def storage_status(data_dir):
+    usage=shutil.disk_usage(data_dir)
+    return {"free_bytes":usage.free,"total_bytes":usage.total}
+
+
 def preflight(data_dir):
     origin = os.getenv("STUDYAI_ORIGIN", "")
     try:
@@ -41,10 +47,12 @@ def preflight(data_dir):
     data_dir = Path(data_dir)
     if not data_dir.is_dir() or data_dir.is_symlink():
         raise ValueError("Private data directory required")
-    free = shutil.disk_usage(data_dir).free
-    if free < 64*1024*1024:
+    if os.name=="posix" and stat.S_IMODE(data_dir.stat().st_mode)&0o077:
+        raise ValueError("Data directory must not be accessible by group or others")
+    status=storage_status(data_dir)
+    if status["free_bytes"] < 64*1024*1024:
         raise ValueError("Insufficient free storage")
-    return {"free_bytes": free}
+    return status
 
 
 def digest(path):
@@ -152,7 +160,9 @@ def main():
         if args.action in ("backup","restore"):
             if args.destination is None: parser.error("destination required")
             (backup if args.action=="backup" else restore)(args.source,args.destination)
-        elif args.action=="check": verify_database(args.source/DB_NAME)
+        elif args.action=="check":
+            verify_database(args.source/DB_NAME)
+            print(json.dumps(storage_status(args.source)))
         else: print(json.dumps(preflight(args.source)))
     except (ValueError,OSError,sqlite3.Error):
         parser.exit(1,"Operation failed; check configuration, integrity and permissions.\n")

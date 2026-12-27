@@ -125,8 +125,14 @@ class Metrics:
                 else:
                     cost+=(row["input_tokens"]*input_price+row["output_tokens"]*output_price)/1e6
         cloud["estimated_cost_usd"]=round(cost,8) if known_cost else None
+        storage=None
+        if os.getenv("STUDYAI_PRODUCTION_PREFLIGHT")=="1":
+            from app.database import DATA_DIR
+            from app.services.operations import storage_status
+            try:storage=storage_status(DATA_DIR)
+            except OSError:pass
         return {"uptime_seconds":seconds,"counters":counters,"timings":timings,"cloud":cloud,
-                "process_peak_rss_bytes":peak_rss_bytes()}
+                "process_peak_rss_bytes":peak_rss_bytes(),"storage_capacity":storage}
 
     def emit(self):
         if enabled():
