@@ -293,3 +293,25 @@ python -m tests.evaluate_search_scale /tmp/scale.json
 ```
 
 Run comparisons with all Phase 4A–4C switches and the relevant Phase 4D flags. The fresh environment lacked a working Chromium binary, and the download was blocked, so the two new UI scenarios (note editing and personalized dashboard) and previous browser scenarios must be run on a browser-equipped machine before deployment. The available pypdf version differed from the locked version; install the pinned closure and repeat security/PDF verification before releasing. Production infrastructure, live cloud providers, real student data, retention outcomes, and sustained multi-worker/large-scale load were not tested.
+
+## Phase 5: release verification and deployment
+
+For an operator-run deployment, see [deployment and rollback guide](deploy/README.md).
+The production profile checks the exact Python 3.12 runtime dependency lock,
+private upload/database paths, HTTPS scheme and configured Host, and hides
+interactive API documentation. It returns only a minimal readiness status at
+`/healthz`. Set `STUDYAI_REGISTRATION_ENABLED=0` to close new signup while
+keeping existing-account login available; the production template defaults to
+closed signup. New-account creation remains enabled in development unless set
+otherwise. Use a private state directory, one worker, a trusted TLS proxy and
+no access logs as described in the guide.
+
+`requirements.release.txt` contains verified SHA-256 wheel hashes for Linux
+x86_64 CPython 3.12. `requirements-dev.lock.txt` fixes the full test-tool
+dependency closure. Run `python scripts/release_check.py /tmp/studyai-release-unique`
+from the pinned test environment; optional `STUDYAI_CHROMIUM` selects a
+compatible trusted executable. The script fails closed on pin, backend, UI,
+smoke, or advisory-audit failures. It never deploys or touches a live database.
+The example systemd and Nginx templates require target-host review and real
+certificate configuration. No deployment or production data migration was
+performed by this phase.
