@@ -1,0 +1,76 @@
+"""End-to-end learning UI checks against an isolated local server."""
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from contextlib import contextmanager
+from playwright.sync_api import sync_playwright, expect
+
+HEADERS={"X-StudyAI-Request":"1"}
+
+
+@contextmanager
+def workspace():
+    with tempfile.TemporaryDirectory() as data:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+        base=f"http://127.0.0.1:{port}"
+        env={k:v for k,v in os.environ.items() if not k.lower().endswith("_proxy") and k not in ("GEMINI_API_KEY","OPENAI_API_KEY")}
+        env.update(STUDYAI_DATA_DIR=data,STUDYAI_INSECURE_HTTP="1",STUDYAI_ENABLE_CLOUD="0",
+                   STUDYAI_ORIGIN=base,STUDYAI_ANSWER_FEEDBACK="1",STUDYAI_SPACED_REPETITION="1")
+        server=subprocess.Popen([sys.executable,"-m","uvicorn","app.main:app","--host","127.0.0.1","--port",str(port),"--no-access-log"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(80):
+                try:
+                    with urllib.request.urlopen(base,timeout=.25) as r:
+                        if r.status==200:break
+                except Exception:time.sleep(.1)
+            else:raise RuntimeError("Disposable server failed to start")
+            with sync_playwright() as playwright:
+                options={"headless":True}
+                if os.getenv("STUDYAI_CHROMIUM"):options["executable_path"]=os.environ["STUDYAI_CHROMIUM"]
+                browser=playwright.chromium.launch(**options)
+                try:
+                    page=browser.new_page()
+                    page.goto(base)
+                    page.locator("#toggleAccountMode").click()
+                    page.locator("#accountUsername").fill("learningbrowser")
+                    page.locator("#accountPassword").fill("synthetic-browser-password")
+                    page.locator("#accountSubmit").click()
+                    expect(page.locator(".app-container")).to_be_visible()
+                    yield page,base
+                finally:browser.close()
+        finally:
+            server.terminate()
+            try:server.wait(timeout=10)
+            except subprocess.TimeoutExpired:server.kill();server.wait()
+
+
+class LearningBrowserTests(unittest.TestCase):
+    def test_feedback_save_restore_change_and_remove(self):
+        with workspace() as (page,base):
+            errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+            r=page.request.post(base+"/api/documents/notes",headers=HEADERS,data={"title":"Synthetic","content":"Chlorophyll is a pigment that absorbs light."})
+            self.assertEqual(r.status,201)
+            page.locator('[data-tab="chat"]').click()
+            page.locator("#chatInput").fill("What is chlorophyll?")
+            page.locator("#sendQuestionBtn").click()
+            panel=page.locator(".answer-feedback")
+            expect(panel).to_have_count(1,timeout=5000)
+            panel.locator("select").select_option("helpful")
+            panel.get_by_role("button",name="Save feedback").click()
+            expect(panel.locator(".feedback-status")).to_have_text("Feedback saved")
+            page.reload()
+            page.locator('[data-tab="chat"]').click()
+            expect(panel.locator("select")).to_have_value("helpful")
+            panel.locator("select").select_option("incorrect_citation")
+            panel.get_by_role("button",name="Save feedback").click()
+            expect(panel.locator(".feedback-status")).to_have_text("Feedback saved")
+            panel.get_by_role("button",name="Remove feedback").click()
+            expect(panel.locator("select")).to_have_value("")
+            expect(panel.locator(".feedback-status")).to_have_text("Feedback removed")
+            self.assertEqual(errors,[])
