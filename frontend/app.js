@@ -771,8 +771,14 @@ async function populateFlashcardDocSelect() {
   try {
     const docs = await apiFetch('/documents');
     const sel = $('#flashcardDocSelect');
+    const previous = sel.value;
     sel.innerHTML = '<option value="">Choose a document...</option>' +
       docs.map(d => `<option value="${Number(d.id)}">${escapeHTML(d.title)}</option>`).join('');
+    if (docs.some(d => String(d.id) === previous)) sel.value = previous;
+    const settings = await apiFetch('/settings');
+    $('#reviewPanel').hidden = !settings.spaced_repetition_enabled;
+    $('#reviewGenerateBtn').hidden = !settings.spaced_repetition_enabled;
+    if (settings.spaced_repetition_enabled) await refreshReviewOverview();
   } catch (e) {
     console.error('Flashcard select error:', e);
   }
@@ -835,6 +841,170 @@ $('#loadFlashcardsBtn')?.addEventListener('click', async () => {
     console.error('Flashcard error:', e);
   }
 });
+
+// ─── Persistent review deck ──────────────────────────────────────────────────
+let reviewBusy = false;
+let reviewQueue = [];
+let reviewIndex = 0;
+let overviewSequence = 0;
+
+function reviewText(tag, text, className = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function setReviewBusy(value) {
+  reviewBusy = value;
+  $('#reviewGenerateBtn').disabled = value;
+  $('#reviewDueBtn').disabled = value;
+}
+
+async function refreshReviewOverview() {
+  const sequence = ++overviewSequence;
+  try {
+    const progress = await apiFetch('/reviews/overview');
+    if (overviewSequence !== sequence) return;
+    $('#reviewOverview').textContent = `${progress.total} saved · ${progress.due} due · ${progress.reviewed} reviewed · ${progress.reviewed_today} reviewed today (UTC) · ${progress.difficult} need practice`;
+    const subjects = $('#reviewSubjects');
+    subjects.replaceChildren();
+    if (progress.subjects.length) {
+      subjects.appendChild(reviewText('h4', 'Progress by subject'));
+      for (const subject of progress.subjects) {
+        const row = reviewText('div', '', 'review-subject');
+        row.append(reviewText('strong', subject.category),
+          reviewText('span', `${subject.reviewed}/${subject.total} reviewed · ${subject.due} due · ${subject.difficult} need practice`));
+        subjects.appendChild(row);
+      }
+      if (progress.subject_count > progress.subjects.length) {
+        subjects.appendChild(reviewText('p', `Showing ${progress.subjects.length} of ${progress.subject_count} subjects.`));
+      }
+    }
+  } catch {
+    if (overviewSequence === sequence) $('#reviewOverview').textContent = 'Could not load review progress.';
+  }
+}
+
+$('#reviewGenerateBtn')?.addEventListener('click', async () => {
+  const id = Number($('#flashcardDocSelect').value);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    showToast('Select a document to add to your review deck.', 'error');
+    return;
+  }
+  if (reviewBusy) return;
+  setReviewBusy(true);
+  const notice = $('#reviewNotice');
+  notice.textContent = 'Preparing review cards…';
+  try {
+    const result = await apiFetch(`/reviews/documents/${id}`, { method: 'POST' });
+    notice.textContent = result.total === 0 ? 'No supported definitions found in this document.' :
+      `${result.created} new cards added; ${result.total} saved from this document. Existing schedules are unchanged.`;
+    await refreshReviewOverview();
+  } catch {
+    notice.textContent = 'Could not add review cards. Try again.';
+  } finally {
+    setReviewBusy(false);
+  }
+});
+
+$('#reviewDueBtn')?.addEventListener('click', async () => {
+  if (reviewBusy) return;
+  setReviewBusy(true);
+  const stage = $('#reviewSession');
+  stage.textContent = 'Loading due cards…';
+  try {
+    const result = await apiFetch('/reviews/due?limit=20');
+    reviewQueue = result.cards;
+    reviewIndex = 0;
+    renderReviewCard();
+    await refreshReviewOverview();
+  } catch {
+    stage.textContent = 'Could not load due cards. Try again.';
+  } finally {
+    setReviewBusy(false);
+  }
+});
+
+function renderReviewCard() {
+  const stage = $('#reviewSession');
+  stage.replaceChildren();
+  if (!reviewQueue.length) {
+    stage.textContent = 'No cards are due. Add a document or check back after the next scheduled review.';
+    return;
+  }
+  if (reviewIndex >= reviewQueue.length) {
+    stage.textContent = 'Review session complete. Check for more due cards whenever you are ready.';
+    return;
+  }
+  const card = reviewQueue[reviewIndex];
+  const progress = reviewText('p', `Card ${reviewIndex + 1} of ${reviewQueue.length} · ${card.document_title} · Page ${card.page_number}`, 'review-card-meta');
+  const prompt = reviewText('h3', card.question, 'review-question');
+  const reveal = reviewText('button', 'Reveal answer', 'btn btn-primary');
+  reveal.type = 'button';
+  const status = reviewText('p', '', 'review-notice');
+  status.setAttribute('role', 'status');
+  stage.append(progress, prompt, reveal, status);
+  reveal.addEventListener('click', async () => {
+    if (reviewBusy) return;
+    reveal.disabled = true;
+    setReviewBusy(true);
+    try {
+      const detail = await apiFetch(`/reviews/cards/${card.id}`);
+      if (detail.revision !== card.revision) {
+        status.textContent = 'This card has changed. Refresh the due queue.';
+        return;
+      }
+      reveal.remove();
+      stage.insertBefore(reviewText('p', detail.answer, 'review-answer'), status);
+      const source = document.createElement('details');
+      source.className = 'review-source';
+      source.appendChild(reviewText('summary', 'Show source context'));
+      source.appendChild(reviewText('p', `${detail.source.document_title} · Page ${detail.source.page_number} · Chunk ${detail.source.chunk_index + 1}`, 'review-card-meta'));
+      for (const passage of detail.source.passages) {
+        const context = reviewText('p', '', 'evidence-context');
+        context.append(document.createTextNode((passage.before_truncated ? '…' : '') + passage.before),
+                       reviewText('mark', passage.quote),
+                       document.createTextNode(passage.after + (passage.after_truncated ? '…' : '')));
+        source.appendChild(context);
+      }
+      stage.insertBefore(source, status);
+      stage.insertBefore(reviewText('p', 'How well did you recall the answer?', 'review-card-meta'), status);
+      const grades = reviewText('div', '', 'review-grades');
+      for (const [rating, label] of [['again','Again'],['hard','Hard'],['good','Good'],['easy','Easy']]) {
+        const button = reviewText('button', label, 'btn ' + (rating === 'good' ? 'btn-primary' : 'btn-secondary'));
+        button.type = 'button';
+        button.addEventListener('click', async () => {
+          if (reviewBusy) return;
+          setReviewBusy(true);
+          for (const child of grades.children) child.disabled = true;
+          try {
+            const result = await apiFetch(`/reviews/cards/${card.id}/grade`, {
+              method: 'POST', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({ rating, revision: card.revision })
+            });
+            $('#reviewNotice').textContent = `Next review: ${new Date(result.due_at * 1000).toLocaleString()}.`;
+            reviewIndex++;
+            renderReviewCard();
+            await refreshReviewOverview();
+          } catch {
+            status.textContent = 'Could not record this grade. Refresh the due queue if the card changed.';
+            for (const child of grades.children) child.disabled = false;
+          } finally {
+            setReviewBusy(false);
+          }
+        });
+        grades.appendChild(button);
+      }
+      stage.insertBefore(grades, status);
+    } catch {
+      status.textContent = 'Card or source unavailable. Refresh the due queue.';
+    } finally {
+      setReviewBusy(false);
+      if (reveal.isConnected) reveal.disabled = false;
+    }
+  });
+}
 
 // ─── Settings Modal ──────────────────────────────────────────────────────────
 
