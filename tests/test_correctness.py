@@ -147,6 +147,27 @@ class RAGTests(unittest.TestCase):
             statuses=list(pool.map(lambda _:self.client.post("/api/documents/notes",json=payload).status_code,range(2)))
         self.assertEqual(sorted(statuses),[201,409])
 
+    def test_database_contention_returns_retryable_safe_response(self):
+        import sqlite3
+        with patch("app.routes.documents.prepare_chunks",side_effect=sqlite3.OperationalError("database is locked")):
+            r=self.client.post("/api/documents/notes",json={"title":"Locked","content":"Synthetic lock test."})
+        self.assertEqual(r.status_code,503)
+        self.assertEqual(r.headers.get("Retry-After"),"1")
+        self.assertNotIn("database is locked",r.text)
+
+    def test_deleted_during_generation_is_not_returned(self):
+        doc=self.note("Botany","Chlorophyll absorbs light in chloroplasts.")
+        original=AIService.answer_question
+        async def interrupted(*args,**kwargs):
+            result=await original(*args,**kwargs)
+            with database.get_db() as c:
+                c.execute("DELETE FROM documents WHERE id=?",(doc,))
+            return result
+        with patch.object(AIService,"answer_question",side_effect=interrupted):
+            result=self.ask("What is chlorophyll?")
+        self.assertEqual(result["sources"],[])
+        self.assertEqual(result["answer"],AIService.ABSTAIN)
+
     def test_summary_covers_late_document_sections(self):
         chunks=[{"chunk_index":i,"page_number":i+1,"content":f"Topic {i} illustrates a distinct important concept in this synthetic lesson."} for i in range(20)]
         result=AIService.generate_summary("Lesson",chunks)
