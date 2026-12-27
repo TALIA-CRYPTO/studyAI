@@ -1,0 +1,71 @@
+"""Phase 4B regression tests using unseen synthetic examples, no real user data."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from app import database
+from app.main import app
+from app.security import _windows
+
+
+class Phase4BTests(unittest.TestCase):
+    def setUp(self):
+        _windows.clear()
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for p in (patch.object(database,"DB_PATH",str(Path(tmp.name)/"test.db")),
+                  patch.dict(os.environ,{"STUDYAI_ENABLE_CLOUD":"0","STUDYAI_SEMANTIC_RETRIEVAL":"1",
+                     "STUDYAI_MULTI_DOCUMENT":"0","STUDYAI_CONTRADICTIONS":"0","STUDYAI_STRICT_ABSTENTION":"0",
+                     "STUDYAI_SOURCE_VERIFICATION":"1"})):
+            p.start(); self.addCleanup(p.stop)
+        database.init_db()
+        self.client=self.account("ragstudent")
+
+    def account(self,username):
+        c=TestClient(app,base_url="https://testserver",headers={"X-StudyAI-Request":"1"})
+        self.addCleanup(c.close)
+        self.assertEqual(c.post("/api/auth/register",json={"username":username,"password":"synthetic-test-passphrase"}).status_code,201)
+        return c
+
+    def note(self,title,content,client=None,category="General"):
+        r=(client or self.client).post("/api/documents/notes",json={"title":title,"content":content,"category":category})
+        self.assertEqual(r.status_code,201,r.text)
+        return r.json()["id"]
+
+    def ask(self,q,**kwargs):
+        r=self.client.post("/api/questions",json={"question":q,"provider":"local_simulated",**kwargs})
+        self.assertEqual(r.status_code,200,r.text)
+        return r.json()
+
+    def test_paraphrase_retrieves_and_cites_owned_exact_evidence(self):
+        fact="The perimeter of a rectangle equals the sum of its four sides."
+        wanted=self.note("Geometry",fact)
+        self.note("Distractor","A rectangle can contain a diagonal line.")
+        q="How do you calculate the distance around a rectangle?"
+        r=self.client.get("/api/search",params={"q":q,"top_k":1,"mode":"hybrid"}).json()
+        self.assertEqual(r["results"][0]["document_id"],wanted)
+        answer=self.ask(q)
+        self.assertIn(fact,answer["answer"])
+        self.assertEqual([s["document_id"] for s in answer["sources"]],[wanted])
+        proof=self.client.get(f"/api/questions/{answer['id']}/sources/{answer['sources'][0]['chunk_id']}")
+        self.assertEqual(proof.status_code,200)
+        self.assertEqual(proof.json()["passages"][0]["quote"],fact)
+
+    def test_synonym_does_not_bypass_owner_or_filters(self):
+        other=self.account("differentstudent")
+        self.note("Foreign","A perimeter is the distance around a rectangle.",other)
+        own=self.note("Own","The perimeter of a triangle equals the sum of its sides.",category="Math")
+        q="What is the distance around a triangle?"
+        result=self.client.get("/api/search",params={"q":q,"category":"Math","top_k":1}).json()
+        self.assertEqual([r["document_id"] for r in result["results"]],[own])
+        self.assertEqual(self.client.get("/api/search",params={"q":q,"category":"Science"}).json()["results"],[])
+        self.assertEqual(self.client.get("/api/search",params={"q":"rectangle perimeter","document_id":own+900}).json()["results"],[])
+
+    def test_semantic_flag_off_keeps_previous_behavior(self):
+        self.note("Geometry","The perimeter of a rectangle equals the sum of its four sides.")
+        with patch.dict(os.environ,{"STUDYAI_SEMANTIC_RETRIEVAL":"0"}):
+            result=self.ask("What is the distance around a rectangle?")
+            self.assertFalse(result["sources"])
