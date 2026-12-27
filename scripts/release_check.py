@@ -42,6 +42,7 @@ def run(output):
         ("backend_default",[python,"-m","unittest","discover","-s","tests","-v"],default),
         ("backend_enabled",[python,"-m","unittest","discover","-s","tests","-v"],enabled),
         ("browser",[python,"-m","unittest","tests.browser_security","tests.browser_sources","tests.browser_learning","tests.browser_production","-v"],enabled),
+        ("staging",[python,"scripts/staging_check.py",str(output/"staging")],enabled),
         ("smoke",[python,"test_api.py"],enabled),
         ("frontend",["node","tests/frontend_security.cjs"],default),
         ("dependency_audit",[python,"-m","pip_audit","-r","requirements.lock.txt","-r","requirements-dev.lock.txt","--no-deps","--disable-pip","--format","json","-o",str(output/"dependency_audit.json")],default),
