@@ -9,7 +9,8 @@ upload/
 venv/
 tests/
 deploy/
-scripts/
+scripts/*
+!scripts/init_vercel_db.py
 .git/
 *.mbox
 *.log
